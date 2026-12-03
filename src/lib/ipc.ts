@@ -58,6 +58,7 @@ export const ipc = {
     commands.upsertProvider(p, pat).then(unwrap),
   deleteProvider: (id: string) => commands.deleteProvider(id).then(unwrap),
   listProviderPresets: () => commands.listProviderPresets().then(unwrap),
+  listGitlabModels: () => commands.listGitlabModels().then(unwrap),
   listAvailableTerminals: () => commands.listAvailableTerminals().then(unwrap),
   launchProviderSession: (
     providerId: string,

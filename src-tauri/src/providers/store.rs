@@ -311,6 +311,8 @@ mod tests {
                 kind: Some(crate::providers::model::BridgeKind::GitlabDuo),
                 gitlab_url: Some("https://gitlab.com".into()),
                 gateway_url: None,
+                models: None,
+                default_model: None,
             },
             has_pat: false,
         }

@@ -13,7 +13,7 @@ function provider(id: string, env: Record<string, string>, sortIndex = 1): Provi
     extra_args: [],
     preset_id: null,
     sort_index: sortIndex,
-    bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+    bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
     has_pat: false,
   };
 }
@@ -28,7 +28,7 @@ const official: Provider = {
   extra_args: [],
   preset_id: null,
   sort_index: 0,
-  bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
   has_pat: false,
 };
 

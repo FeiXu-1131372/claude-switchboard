@@ -14,7 +14,7 @@ function glm(): Provider {
     extra_args: [],
     preset_id: 'glm',
     sort_index: 1,
-    bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+    bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
     has_pat: false,
   };
 }
@@ -30,8 +30,30 @@ function official(): Provider {
     extra_args: [],
     preset_id: null,
     sort_index: 0,
-    bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+    bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
     has_pat: false,
+  };
+}
+
+function bridge(): Provider {
+  return {
+    id: 'gl',
+    name: 'GitLab Duo',
+    kind: 'third_party',
+    base_url: null,
+    auth_token: null,
+    env: { ANTHROPIC_MODEL: 'gitlab-sonnet-5-5' },
+    extra_args: [],
+    preset_id: 'gitlab_duo',
+    sort_index: 2,
+    bridge_json: {
+      kind: 'gitlab_duo',
+      gitlab_url: 'https://gitlab.com',
+      gateway_url: null,
+      models: ['claude-opus-5', 'claude-sonnet-5-5'],
+      default_model: 'claude-sonnet-5-5',
+    },
+    has_pat: true,
   };
 }
 
@@ -69,6 +91,26 @@ describe('ProviderRow', () => {
       <ProviderRow provider={official()} onLaunch={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} />,
     );
     expect(screen.getByText(/active account/i)).toBeTruthy();
+  });
+
+  it('describes a bridge row by its bridge, not by a stored host', () => {
+    render(<ProviderRow provider={bridge()} onLaunch={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} />);
+    expect(screen.getByText(/GitLab Duo · local bridge/)).toBeTruthy();
+    // ModelBadge collapses Anthropic families to their tier name.
+    expect(screen.getByText('sonnet')).toBeTruthy();
+  });
+
+  it('never offers a bridge row as the global default', () => {
+    render(
+      <ProviderRow
+        provider={bridge()}
+        onLaunch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onSetDefault={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /set .* as default/i })).toBeNull();
   });
 
   // Its credentials come from the active account, but its launch flags are the

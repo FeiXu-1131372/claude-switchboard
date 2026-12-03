@@ -28,6 +28,13 @@ pub struct BridgeJson {
     pub gitlab_url: Option<String>,
     /// Test-only override for the gateway endpoint. Rejected on IPC saves.
     pub gateway_url: Option<String>,
+    /// Upstream model ids the user wants offered in the form. `None` means
+    /// the built-in default set. Hiding a model only filters the UI; the
+    /// bridge still accepts the whole catalogue.
+    pub models: Option<Vec<String>>,
+    /// Upstream id used for `ANTHROPIC_MODEL`. `None` means the recommended
+    /// default for the enabled set.
+    pub default_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -51,6 +58,9 @@ pub struct Provider {
 }
 
 pub const OFFICIAL_PROVIDER_ID: &str = "official";
+
+/// GitLab.com is the default instance; self-managed GitLab is set per row.
+pub const DEFAULT_GITLAB_URL: &str = "https://gitlab.com";
 
 /// Length of the random client key, in bytes, before hex encoding.
 const CLIENT_KEY_BYTES: usize = 16;
@@ -144,6 +154,8 @@ mod tests {
                 kind: Some(BridgeKind::GitlabDuo),
                 gitlab_url: Some("https://gitlab.com".into()),
                 gateway_url: None,
+                models: None,
+                default_model: None,
             },
             has_pat: true,
         }

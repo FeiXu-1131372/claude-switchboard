@@ -22,7 +22,7 @@ const glmProvider = {
   extra_args: [],
   preset_id: 'glm',
   sort_index: 1,
-  bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
   has_pat: false,
 };
 

@@ -87,6 +87,18 @@ export function ProvidersTab() {
 
   const handleLaunch = useCallback(
     async (id: string) => {
+      const provider = providers.find((p) => p.id === id);
+      // An active global default writes its env into settings.json, which
+      // overrides the env Switchboard passes to a launched session — a GitLab
+      // session would silently run against the default's endpoint instead.
+      if (provider?.bridge_json.kind && defaultState) {
+        const name =
+          providers.find((p) => p.id === defaultState.provider_id)?.name ?? 'A provider';
+        setNotice(
+          `${name} is the default for every Claude Code session and overrides this one. Turn the default off to launch GitLab Duo.`,
+        );
+        return;
+      }
       if (!terminal) {
         setNotice('No supported terminal found. Install Ghostty or Windows Terminal.');
         return;
@@ -109,7 +121,7 @@ export function ProvidersTab() {
         setNotice(e instanceof Error ? e.message : String(e));
       }
     },
-    [terminal],
+    [terminal, providers, defaultState],
   );
 
   const handleDelete = useCallback(
@@ -175,7 +187,7 @@ export function ProvidersTab() {
         </Button>
         {!loading && !error && thirdParty.length === 0 && (
           <span className="text-[length:var(--text-micro)] text-[color:var(--color-text-muted)]">
-            Add a provider to run Claude Code against a custom endpoint.
+            Add a provider to run Claude Code against a custom endpoint or GitLab Duo.
           </span>
         )}
       </div>

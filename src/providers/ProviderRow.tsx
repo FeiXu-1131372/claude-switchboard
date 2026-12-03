@@ -32,7 +32,13 @@ export function ProviderRow({
   onSetDefault,
 }: Props) {
   const isOfficial = provider.kind === 'official';
+  const isBridge = provider.bridge_json.kind !== null;
   const model = provider.env['ANTHROPIC_MODEL'] ?? null;
+  const subtitle = isOfficial
+    ? 'Uses your active account'
+    : isBridge
+      ? 'GitLab Duo · local bridge'
+      : hostOf(provider.base_url);
 
   return (
     <div
@@ -53,7 +59,7 @@ export function ProviderRow({
           {provider.name}
         </span>
         <span className="truncate text-[length:var(--text-micro)] text-[color:var(--color-text-muted)]">
-          {isOfficial ? 'Uses your active account' : hostOf(provider.base_url)}
+          {subtitle}
         </span>
       </div>
 
@@ -65,6 +71,7 @@ export function ProviderRow({
           other row's — the ragged edge that made the list read as broken. */}
       <div className="flex w-[84px] shrink-0 justify-end">
         {onSetDefault &&
+          !isBridge &&
           (isDefault ? (
             <Badge variant="accent" icon={<Star size={10} aria-hidden />}>
               Default

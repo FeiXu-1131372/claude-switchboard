@@ -1,8 +1,8 @@
 use crate::providers::model::{
-    generate_client_key, BridgeJson, Provider, ProviderKind, OFFICIAL_PROVIDER_ID,
+    generate_client_key, BridgeJson, Provider, ProviderKind, DEFAULT_GITLAB_URL,
+    OFFICIAL_PROVIDER_ID,
 };
-
-pub const DEFAULT_GITLAB_URL: &str = "https://gitlab.com";
+use crate::providers::models;
 
 /// Backend-owned parts of a provider save. The form may propose anything;
 /// this decides what is actually persisted, so the invariants do not rest on
@@ -38,6 +38,22 @@ pub fn prepare_for_save(
     incoming.bridge_json.gitlab_url = Some(validate_gitlab_url(
         incoming.bridge_json.gitlab_url.as_deref(),
     )?);
+
+    if let Some(models) = incoming.bridge_json.models.as_deref() {
+        if let Some(unknown) = models.iter().find(|id| models::find(id).is_none()) {
+            return Err(format!("Unknown GitLab model: {unknown}"));
+        }
+    }
+    let visible = models::normalize_visible(incoming.bridge_json.models.as_deref());
+    let default = incoming
+        .bridge_json
+        .default_model
+        .clone()
+        .filter(|id| visible.iter().any(|known| known == id))
+        .unwrap_or_else(|| models::recommended_default(&visible));
+    models::apply_model_env(&mut incoming.env, &visible, &default);
+    incoming.bridge_json.models = Some(visible);
+    incoming.bridge_json.default_model = Some(default);
 
     // A key is never taken from the caller. Keep the one this row already
     // had; converting an ordinary provider must not reuse its API token.
@@ -92,6 +108,8 @@ mod tests {
             kind: Some(BridgeKind::GitlabDuo),
             gitlab_url: None,
             gateway_url: None,
+            models: None,
+            default_model: None,
         };
         p
     }
@@ -155,6 +173,69 @@ mod tests {
         let saved = prepare_for_save(incoming, Some(&existing)).unwrap();
         assert!(saved.bridge_json.kind.is_none());
         assert!(saved.bridge_json.gitlab_url.is_none());
+    }
+
+    #[test]
+    fn a_bridge_save_keeps_only_the_enabled_models_and_derives_the_env() {
+        let mut incoming = bridge("p1");
+        incoming.env = BTreeMap::from([
+            ("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), "200000".into()),
+            ("ANTHROPIC_MODEL".into(), "stale-value".into()),
+        ]);
+        incoming.bridge_json.models = Some(vec![
+            "claude-opus-4-8".into(),
+            "claude-sonnet-5-5".into(),
+            "claude-opus-5".into(),
+        ]);
+        incoming.bridge_json.default_model = Some("claude-opus-4-8".into());
+
+        let saved = prepare_for_save(incoming, None).unwrap();
+        assert_eq!(
+            saved.bridge_json.models,
+            Some(vec![
+                "claude-opus-5".to_string(),
+                "claude-opus-4-8".to_string(),
+                "claude-sonnet-5-5".to_string(),
+            ])
+        );
+        assert_eq!(
+            saved.bridge_json.default_model.as_deref(),
+            Some("claude-opus-4-8")
+        );
+        assert_eq!(
+            saved.env.get("ANTHROPIC_MODEL").map(String::as_str),
+            Some("gitlab-opus-4-8")
+        );
+        assert_eq!(
+            saved.env.get("ANTHROPIC_DEFAULT_SONNET_MODEL").map(String::as_str),
+            Some("gitlab-sonnet-5-5")
+        );
+        assert_eq!(
+            saved.env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").map(String::as_str),
+            Some("200000")
+        );
+    }
+
+    #[test]
+    fn a_default_that_is_not_enabled_falls_back_to_the_recommended_one() {
+        let mut incoming = bridge("p1");
+        incoming.bridge_json.models = Some(vec![
+            "claude-sonnet-5-5".into(),
+            "claude-haiku-4-5-20251001".into(),
+        ]);
+        incoming.bridge_json.default_model = Some("claude-opus-5".into());
+        let saved = prepare_for_save(incoming, None).unwrap();
+        assert_eq!(
+            saved.bridge_json.default_model.as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+    }
+
+    #[test]
+    fn an_unknown_model_cannot_be_saved() {
+        let mut incoming = bridge("p1");
+        incoming.bridge_json.models = Some(vec!["claude-opus-4-5".into()]);
+        assert!(prepare_for_save(incoming, None).is_err());
     }
 
     #[test]

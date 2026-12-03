@@ -371,6 +371,14 @@ async listProviderPresets() : Promise<Result<PresetInfo[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async listGitlabModels() : Promise<Result<ModelInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_gitlab_models") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listAvailableTerminals() : Promise<Result<Terminal[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_available_terminals") };
@@ -555,7 +563,18 @@ gitlab_url: string | null;
 /**
  * Test-only override for the gateway endpoint. Rejected on IPC saves.
  */
-gateway_url: string | null }
+gateway_url: string | null; 
+/**
+ * Upstream model ids the user wants offered in the form. `None` means
+ * the built-in default set. Hiding a model only filters the UI; the
+ * bridge still accepts the whole catalogue.
+ */
+models: string[] | null; 
+/**
+ * Upstream id used for `ANTHROPIC_MODEL`. `None` means the recommended
+ * default for the enabled set.
+ */
+default_model: string | null }
 /**
  * Providers whose traffic has to pass through a bridge process inside
  * Switchboard instead of reaching their endpoint directly.
@@ -659,6 +678,15 @@ export type LaunchSurface =
  * extension builds its own argv. The UI states that at launch time.
  */
 "vs_code_tab"
+/**
+ * The model family a catalogue entry belongs to. Used to derive the
+ * `/model opus|sonnet|haiku|fable` aliases from the enabled set.
+ */
+export type ModelFamily = "opus" | "sonnet" | "haiku" | "fable"
+/**
+ * Serializable mirror of a catalogue entry for the form.
+ */
+export type ModelInfo = { id: string; name: string; family: ModelFamily; default_visible: boolean }
 export type ModelStats = { model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; cost_usd: number }
 /**
  * What the consent panel needs, gathered without changing any setting.
@@ -679,7 +707,7 @@ original_command: string | null; original_direct: string | null; original_via_br
 /**
  * Serializable mirror of `Preset` for the frontend.
  */
-export type PresetInfo = { id: string; name: string; base_url: string; website: string; env: Partial<{ [key in string]: string }> }
+export type PresetInfo = { id: string; name: string; base_url: string; website: string; env: Partial<{ [key in string]: string }>; bridge: BridgeKind | null }
 export type PricingEntry = { prefix: string; input_per_mtok: number; output_per_mtok: number; cache_read_per_mtok: number; cache_5m_per_mtok: number; cache_1h_per_mtok: number; 
 /**
  * Optional 1M-context tier (Sonnet 4 only at time of writing). When

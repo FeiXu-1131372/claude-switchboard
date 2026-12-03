@@ -1559,6 +1559,7 @@ mod tests {
 
 use crate::providers::launcher::{self, LaunchSpec, LaunchSurface, Terminal};
 use crate::providers::model::Provider;
+use crate::providers::models::ModelInfo;
 use crate::providers::presets::{self, PresetInfo};
 use crate::providers::save::prepare_for_save;
 use crate::providers::{default_env, DefaultProviderState};
@@ -1606,7 +1607,7 @@ pub async fn upsert_provider(
                 return Err("This provider is the global default. Turn the default off before making it a GitLab Duo provider.".to_string());
             }
         }
-        let keeps_pat = match pat.as_deref() {
+        let has_pat_after = match pat.as_deref() {
             Some("") => false,
             Some(_) => true,
             None => state
@@ -1615,7 +1616,11 @@ pub async fn upsert_provider(
                 .map_err(|e| e.to_string())?
                 .is_some(),
         };
-        if !keeps_pat {
+        // A new bridge row (or a plain row converted into one) is useless
+        // without a token, so refuse it up front. An existing bridge row may
+        // clear its token: it stays visible so it can be fixed or deleted.
+        let was_bridge = existing.as_ref().map(|p| p.is_bridge()).unwrap_or(false);
+        if !has_pat_after && !was_bridge {
             return Err("Add a GitLab personal access token to use this provider.".to_string());
         }
     }
@@ -1661,6 +1666,12 @@ pub async fn delete_provider(id: String, state: State<'_, Arc<AppState>>) -> Res
 #[specta::specta]
 pub async fn list_provider_presets() -> Result<Vec<PresetInfo>, String> {
     Ok(presets::all_info())
+}
+
+#[command]
+#[specta::specta]
+pub async fn list_gitlab_models() -> Result<Vec<ModelInfo>, String> {
+    Ok(crate::providers::models::catalogue())
 }
 
 #[command]
