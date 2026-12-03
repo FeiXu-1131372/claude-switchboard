@@ -172,7 +172,7 @@ export function ProvidersTab() {
       {bridgeStatus && (
         <p className="text-[length:var(--text-micro)] text-[color:var(--color-text-muted)]">
           {bridgeStatus.running
-            ? `GitLab bridge: running on port ${bridgeStatus.port ?? '—'}${
+            ? `GitLab bridge: running${
                 bridgeStatus.active_sessions > 0
                   ? ` · ${bridgeStatus.active_sessions} active`
                   : ''
