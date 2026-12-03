@@ -1,4 +1,7 @@
-use crate::providers::model::{Provider, ProviderKind};
+use crate::providers::model::{
+    BridgeJson, BridgeKind, Provider, ProviderKind, DEFAULT_GITLAB_URL,
+};
+use crate::providers::models;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -9,6 +12,9 @@ pub struct Preset {
     /// Signup / key-management page, surfaced as a link in the form.
     pub website: &'static str,
     pub env: &'static [(&'static str, &'static str)],
+    /// Set for presets that run through a bridge inside Switchboard. Their
+    /// `base_url` is empty and the model env is derived from the catalogue.
+    pub bridge: Option<BridgeKind>,
 }
 
 /// Serializable mirror of `Preset` for the frontend.
@@ -19,6 +25,7 @@ pub struct PresetInfo {
     pub base_url: String,
     pub website: String,
     pub env: BTreeMap<String, String>,
+    pub bridge: Option<BridgeKind>,
 }
 
 static PRESETS: &[Preset] = &[
@@ -38,6 +45,7 @@ static PRESETS: &[Preset] = &[
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
             ("API_TIMEOUT_MS", "3000000"),
         ],
+        bridge: None,
     },
     Preset {
         id: "kimi",
@@ -55,6 +63,7 @@ static PRESETS: &[Preset] = &[
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
             ("API_TIMEOUT_MS", "3000000"),
         ],
+        bridge: None,
     },
     Preset {
         id: "deepseek",
@@ -72,6 +81,7 @@ static PRESETS: &[Preset] = &[
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
             ("API_TIMEOUT_MS", "3000000"),
         ],
+        bridge: None,
     },
     Preset {
         id: "minimax",
@@ -89,6 +99,7 @@ static PRESETS: &[Preset] = &[
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "512000"),
             ("API_TIMEOUT_MS", "3000000"),
         ],
+        bridge: None,
     },
     Preset {
         id: "openrouter",
@@ -109,6 +120,23 @@ static PRESETS: &[Preset] = &[
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
             ("API_TIMEOUT_MS", "3000000"),
         ],
+        bridge: None,
+    },
+    Preset {
+        id: "gitlab_duo",
+        name: "GitLab Duo",
+        // Bridge rows have no stored endpoint; the live loopback address is
+        // injected per launch.
+        base_url: "",
+        website: "https://gitlab.com/-/user_settings/personal_access_tokens",
+        // The model variables are derived from the catalogue at save time.
+        env: &[
+            ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "200000"),
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000"),
+            ("API_TIMEOUT_MS", "3000000"),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ],
+        bridge: Some(BridgeKind::GitlabDuo),
     },
 ];
 
@@ -133,6 +161,7 @@ pub fn all_info() -> Vec<PresetInfo> {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            bridge: p.bridge,
         })
         .collect()
 }
@@ -141,20 +170,40 @@ impl Preset {
     /// Seed a provider row. The preset does not own the row afterwards —
     /// user edits persist and are never overwritten by a preset change.
     pub fn to_provider(&self, id: String, auth_token: String, sort_index: i64) -> Provider {
+        let mut env: BTreeMap<String, String> = self
+            .env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut bridge_json = BridgeJson::default();
+        let mut base_url = Some(self.base_url.to_string());
+
+        if let Some(kind) = self.bridge {
+            let visible = models::default_visible();
+            let default = models::recommended_default(&visible);
+            models::apply_model_env(&mut env, &visible, &default);
+            bridge_json = BridgeJson {
+                kind: Some(kind),
+                gitlab_url: Some(DEFAULT_GITLAB_URL.to_string()),
+                gateway_url: None,
+                models: Some(visible),
+                default_model: Some(default),
+            };
+            base_url = None;
+        }
+
         Provider {
             id,
             name: self.name.to_string(),
             kind: ProviderKind::ThirdParty,
-            base_url: Some(self.base_url.to_string()),
+            base_url,
             auth_token: Some(auth_token),
-            env: self
-                .env
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            env,
             extra_args: Vec::new(),
             preset_id: Some(self.id.to_string()),
             sort_index,
+            bridge_json,
+            has_pat: false,
         }
     }
 }
@@ -172,11 +221,13 @@ mod tests {
                 "{} must declare CLAUDE_CODE_MAX_CONTEXT_TOKENS — Claude Code defaults unknown models to 200K",
                 p.id
             );
-            assert!(
-                keys.contains(&"ANTHROPIC_MODEL"),
-                "{} must declare ANTHROPIC_MODEL",
-                p.id
-            );
+            if p.bridge.is_none() {
+                assert!(
+                    keys.contains(&"ANTHROPIC_MODEL"),
+                    "{} must declare ANTHROPIC_MODEL",
+                    p.id
+                );
+            }
         }
     }
 
@@ -188,6 +239,11 @@ mod tests {
     #[test]
     fn every_preset_pins_every_model_alias() {
         for p in all() {
+            // The GitLab preset derives its model variables from the
+            // catalogue in `to_provider`, so they are not in the static env.
+            if p.bridge.is_some() {
+                continue;
+            }
             let keys: Vec<&str> = p.env.iter().map(|(k, _)| *k).collect();
             for required in [
                 "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -218,6 +274,10 @@ mod tests {
     #[test]
     fn base_urls_are_https_and_have_no_trailing_slash() {
         for p in all() {
+            if p.bridge.is_some() {
+                assert_eq!(p.base_url, "", "{} is a bridge preset", p.id);
+                continue;
+            }
             assert!(
                 p.base_url.starts_with("https://"),
                 "{} base_url must be https",
@@ -244,6 +304,39 @@ mod tests {
             p.resolved_env().get("ANTHROPIC_MODEL").map(String::as_str),
             Some("glm-5.3")
         );
+    }
+
+    #[test]
+    fn the_gitlab_preset_derives_the_model_env_and_has_no_base_url() {
+        let p = by_id("gitlab_duo")
+            .unwrap()
+            .to_provider("uuid-gl".into(), String::new(), 6);
+        assert_eq!(p.base_url, None);
+        assert!(p.is_bridge());
+        assert_eq!(
+            p.bridge_json.gitlab_url.as_deref(),
+            Some(DEFAULT_GITLAB_URL)
+        );
+        assert_eq!(
+            p.bridge_json.models.as_deref(),
+            Some(models::default_visible().as_slice())
+        );
+        assert_eq!(
+            p.bridge_json.default_model.as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            p.env.get("ANTHROPIC_MODEL").map(String::as_str),
+            Some("gitlab-sonnet-5-5")
+        );
+        assert_eq!(
+            p.env
+                .get("ANTHROPIC_DEFAULT_OPUS_MODEL")
+                .map(String::as_str),
+            Some("gitlab-opus-5")
+        );
+        // Bridge rows never resolve an endpoint or key into the launch env.
+        assert!(!p.resolved_env().contains_key("ANTHROPIC_BASE_URL"));
     }
 
     #[test]

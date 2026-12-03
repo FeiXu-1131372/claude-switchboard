@@ -13,6 +13,12 @@ const ipcMock = vi.hoisted(() => ({
   setDefaultProvider: vi.fn().mockResolvedValue({ status: 'applied' }),
   clearDefaultProvider: vi.fn().mockResolvedValue([]), // returns drift-skipped keys
   getSettings: vi.fn().mockResolvedValue({ terminal: null }),
+  gitlabBridgeStatus: vi.fn().mockResolvedValue({
+    running: false,
+    port: null,
+    error: null,
+    active_sessions: 0,
+  }),
 }));
 vi.mock('../../lib/ipc', () => ({ ipc: ipcMock }));
 
@@ -31,6 +37,8 @@ const official = {
   extra_args: [],
   preset_id: null,
   sort_index: 0,
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
+  has_pat: false,
 };
 const glm = {
   id: 'p1',
@@ -42,10 +50,37 @@ const glm = {
   extra_args: [],
   preset_id: 'glm',
   sort_index: 1,
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
+  has_pat: false,
+};
+
+const bridge = {
+  id: 'gl',
+  name: 'GitLab Duo',
+  kind: 'third_party',
+  base_url: null,
+  auth_token: null,
+  env: { ANTHROPIC_MODEL: 'gitlab-sonnet-5-5' },
+  extra_args: [],
+  preset_id: 'gitlab_duo',
+  sort_index: 2,
+  bridge_json: {
+    kind: 'gitlab_duo',
+    gitlab_url: 'https://gitlab.com',
+    gateway_url: null,
+    models: ['claude-sonnet-5-5'],
+    default_model: 'claude-sonnet-5-5',
+  },
+  has_pat: true,
 };
 
 describe('ProvidersTab', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // clearAllMocks keeps implementations, so a default set by one test would
+    // leak into the next one's rendered rows.
+    ipcMock.getDefaultProvider.mockResolvedValue(null);
+  });
 
   it('lists providers returned by the backend', async () => {
     ipcMock.listProviders.mockResolvedValue([official, glm]);
@@ -80,6 +115,28 @@ describe('ProvidersTab', () => {
         null,
       ),
     );
+  });
+
+  it('refuses to launch a bridge row while a global default is active', async () => {
+    ipcMock.listProviders.mockResolvedValue([official, glm, bridge]);
+    ipcMock.getDefaultProvider.mockResolvedValue({
+      provider_id: 'p1',
+      managed_env: {},
+      applied_at: 1,
+    });
+    render(<ProvidersTab />);
+    await waitFor(() => expect(screen.getByText('GitLab Duo')).toBeTruthy());
+    // The default state is fetched alongside the provider list; clicking
+    // before it lands would launch the folder picker first.
+    await waitFor(() =>
+      expect(screen.getByText(/Sessions already running keep their current provider/i)).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /launch gitlab duo/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/overrides this one\. Turn the default off/i)).toBeTruthy(),
+    );
+    expect(dialogMock.open).not.toHaveBeenCalled();
+    expect(ipcMock.launchProviderSession).not.toHaveBeenCalled();
   });
 
   it('does not launch when the folder picker is cancelled', async () => {

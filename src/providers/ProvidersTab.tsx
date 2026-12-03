@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import type { DefaultProviderState, Terminal } from '../lib/generated/bindings';
+import type { BridgeStatus, DefaultProviderState, Terminal } from '../lib/generated/bindings';
 import { ipc } from '../lib/ipc';
 import { useProviders } from './useProviders';
 import { ProviderRow } from './ProviderRow';
@@ -17,6 +17,7 @@ export function ProvidersTab() {
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [defaultState, setDefaultState] = useState<DefaultProviderState | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -38,6 +39,25 @@ export function ProvidersTab() {
   useEffect(() => {
     void reloadDefault();
   }, [reloadDefault]);
+
+  const hasBridgeProvider = providers.some((p) => p.bridge_json.kind !== null);
+  const refreshBridgeStatus = useCallback(async () => {
+    try {
+      setBridgeStatus(await ipc.gitlabBridgeStatus());
+    } catch {
+      // The status command is a hint; the launch path reports the real error.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasBridgeProvider) {
+      setBridgeStatus(null);
+      return;
+    }
+    void refreshBridgeStatus();
+    const timer = window.setInterval(() => void refreshBridgeStatus(), 5000);
+    return () => window.clearInterval(timer);
+  }, [hasBridgeProvider, refreshBridgeStatus]);
 
   const handleClearDefault = useCallback(async () => {
     try {
@@ -87,6 +107,18 @@ export function ProvidersTab() {
 
   const handleLaunch = useCallback(
     async (id: string) => {
+      const provider = providers.find((p) => p.id === id);
+      // An active global default writes its env into settings.json, which
+      // overrides the env Switchboard passes to a launched session — a GitLab
+      // session would silently run against the default's endpoint instead.
+      if (provider?.bridge_json.kind && defaultState) {
+        const name =
+          providers.find((p) => p.id === defaultState.provider_id)?.name ?? 'A provider';
+        setNotice(
+          `${name} is the default for every Claude Code session and overrides this one. Turn the default off to launch GitLab Duo.`,
+        );
+        return;
+      }
       if (!terminal) {
         setNotice('No supported terminal found. Install Ghostty or Windows Terminal.');
         return;
@@ -105,11 +137,12 @@ export function ProvidersTab() {
         if (typeof dir !== 'string') return; // user cancelled
         await ipc.launchProviderSession(id, dir, terminal, null);
         setNotice(null);
+        await refreshBridgeStatus();
       } catch (e) {
         setNotice(e instanceof Error ? e.message : String(e));
       }
     },
-    [terminal],
+    [terminal, providers, defaultState, refreshBridgeStatus],
   );
 
   const handleDelete = useCallback(
@@ -135,6 +168,24 @@ export function ProvidersTab() {
           {notice}
         </Banner>
       )}
+
+      {bridgeStatus && (
+        <p className="text-[length:var(--text-micro)] text-[color:var(--color-text-muted)]">
+          {bridgeStatus.running
+            ? `GitLab bridge: running${
+                bridgeStatus.active_sessions > 0
+                  ? ` · ${bridgeStatus.active_sessions} active`
+                  : ''
+              }`
+            : 'GitLab bridge: not running'}
+        </p>
+      )}
+      {hasBridgeProvider && bridgeStatus?.running && (
+        <p className="text-[length:var(--text-micro)] text-[color:var(--color-text-muted)]">
+          Keep Switchboard running while a GitLab session is active.
+        </p>
+      )}
+      {bridgeStatus?.error && <Banner variant="error">{bridgeStatus.error}</Banner>}
 
       {defaultState && (
         <DefaultProviderBanner
@@ -175,7 +226,7 @@ export function ProvidersTab() {
         </Button>
         {!loading && !error && thirdParty.length === 0 && (
           <span className="text-[length:var(--text-micro)] text-[color:var(--color-text-muted)]">
-            Add a provider to run Claude Code against a custom endpoint.
+            Add a provider to run Claude Code against a custom endpoint or GitLab Duo.
           </span>
         )}
       </div>

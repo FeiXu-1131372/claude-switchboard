@@ -1,4 +1,4 @@
-use crate::providers::model::{Provider, ProviderKind, OFFICIAL_PROVIDER_ID};
+use crate::providers::model::{BridgeJson, Provider, ProviderKind, OFFICIAL_PROVIDER_ID};
 use crate::store::Db;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, OptionalExtension};
@@ -18,6 +18,7 @@ pub struct DefaultProviderState {
 fn row_to_provider(row: &rusqlite::Row<'_>) -> rusqlite::Result<Provider> {
     let kind: String = row.get("kind")?;
     let env_json: String = row.get("env_json")?;
+    let bridge_json: String = row.get("bridge_json")?;
     Ok(Provider {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -33,26 +34,60 @@ fn row_to_provider(row: &rusqlite::Row<'_>) -> rusqlite::Result<Provider> {
             .unwrap_or_default(),
         preset_id: row.get("preset_id")?,
         sort_index: row.get("sort_index")?,
+        bridge_json: serde_json::from_str(&bridge_json).unwrap_or_default(),
+        has_pat: row.get::<_, i64>("has_pat")? != 0,
     })
 }
+
+fn apply_pat(
+    tx: &rusqlite::Transaction<'_>,
+    provider_id: &str,
+    pat: Option<&str>,
+) -> Result<()> {
+    match pat {
+        None => Ok(()),
+        Some("") => {
+            tx.execute(
+                "DELETE FROM provider_secrets WHERE provider_id = ?1",
+                params![provider_id],
+            )?;
+            Ok(())
+        }
+        Some(value) => {
+            tx.execute(
+                "INSERT INTO provider_secrets (provider_id, pat) VALUES (?1, ?2)
+                 ON CONFLICT(provider_id) DO UPDATE SET pat = excluded.pat",
+                params![provider_id, value],
+            )?;
+            Ok(())
+        }
+    }
+}
+
+const PROVIDER_COLUMNS: &str =
+    "id, name, kind, base_url, auth_token, env_json, extra_args, preset_id, sort_index, bridge_json";
 
 impl Db {
     pub fn list_providers(&self) -> Result<Vec<Provider>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, kind, base_url, auth_token, env_json, extra_args, preset_id, sort_index
-             FROM providers ORDER BY sort_index ASC, name ASC",
-        )?;
+        let sql = format!(
+            "SELECT {PROVIDER_COLUMNS}, \
+                    EXISTS(SELECT 1 FROM provider_secrets ps WHERE ps.provider_id = providers.id) AS has_pat \
+             FROM providers ORDER BY sort_index ASC, name ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_provider)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn get_provider(&self, id: &str) -> Result<Option<Provider>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, kind, base_url, auth_token, env_json, extra_args, preset_id, sort_index
-             FROM providers WHERE id = ?1",
-        )?;
+        let sql = format!(
+            "SELECT {PROVIDER_COLUMNS}, \
+                    EXISTS(SELECT 1 FROM provider_secrets ps WHERE ps.provider_id = providers.id) AS has_pat \
+             FROM providers WHERE id = ?1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         Ok(stmt.query_row(params![id], row_to_provider).optional()?)
     }
 
@@ -68,11 +103,15 @@ impl Db {
             out.kind = ProviderKind::Official;
             out.base_url = None;
             out.auth_token = None;
+            out.bridge_json = BridgeJson::default();
         }
         out
     }
 
-    pub fn upsert_provider(&self, p: &Provider) -> Result<()> {
+    /// Writes the provider row and its PAT in one transaction. `pat` is a
+    /// tri-state: `None` keeps the stored secret, `Some("")` clears it, and
+    /// `Some(value)` replaces it. A non-bridge row never keeps a secret.
+    pub fn upsert_provider(&self, p: &Provider, pat: Option<&str>) -> Result<()> {
         let p = &Self::pin_official(p);
         let kind = match p.kind {
             ProviderKind::Official => "official",
@@ -81,10 +120,29 @@ impl Db {
         let env_json = serde_json::to_string(&p.env).context("serialize provider env")?;
         let extra_args_json =
             serde_json::to_string(&p.extra_args).context("serialize provider extra_args")?;
-        self.conn().execute(
+        let bridge_json =
+            serde_json::to_string(&p.bridge_json).context("serialize provider bridge_json")?;
+
+        let mut conn = self.conn();
+        let tx = conn.transaction().context("begin provider save")?;
+
+        if p.is_bridge() {
+            let clash: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM providers WHERE auth_token = ?1 AND id <> ?2",
+                    params![p.auth_token, p.id],
+                    |row| row.get(0),
+                )
+                .context("check client key uniqueness")?;
+            if clash > 0 {
+                bail!("another provider already uses this client key");
+            }
+        }
+
+        tx.execute(
             "INSERT INTO providers
-               (id, name, kind, base_url, auth_token, env_json, extra_args, preset_id, sort_index)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+               (id, name, kind, base_url, auth_token, env_json, extra_args, preset_id, sort_index, bridge_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                kind = excluded.kind,
@@ -93,7 +151,8 @@ impl Db {
                env_json = excluded.env_json,
                extra_args = excluded.extra_args,
                preset_id = excluded.preset_id,
-               sort_index = excluded.sort_index",
+               sort_index = excluded.sort_index,
+               bridge_json = excluded.bridge_json",
             params![
                 p.id,
                 p.name,
@@ -103,18 +162,48 @@ impl Db {
                 env_json,
                 extra_args_json,
                 p.preset_id,
-                p.sort_index
+                p.sort_index,
+                bridge_json
             ],
-        )?;
+        )
+        .context("write provider row")?;
+
+        if p.is_bridge() {
+            apply_pat(&tx, &p.id, pat)?;
+        } else {
+            tx.execute(
+                "DELETE FROM provider_secrets WHERE provider_id = ?1",
+                params![p.id],
+            )?;
+        }
+
+        tx.commit().context("commit provider save")?;
         Ok(())
+    }
+
+    pub fn get_provider_pat(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                "SELECT pat FROM provider_secrets WHERE provider_id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn delete_provider(&self, id: &str) -> Result<()> {
         if id == OFFICIAL_PROVIDER_ID {
             bail!("the official Anthropic provider cannot be deleted");
         }
-        self.conn()
-            .execute("DELETE FROM providers WHERE id = ?1", params![id])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction().context("begin provider delete")?;
+        tx.execute(
+            "DELETE FROM provider_secrets WHERE provider_id = ?1",
+            params![id],
+        )?;
+        tx.execute("DELETE FROM providers WHERE id = ?1", params![id])?;
+        tx.commit().context("commit provider delete")?;
         Ok(())
     }
 
@@ -202,13 +291,37 @@ mod tests {
             extra_args: vec!["--dangerously-skip-permissions".to_string()],
             preset_id: Some("glm".into()),
             sort_index: 1,
+            bridge_json: BridgeJson::default(),
+            has_pat: false,
+        }
+    }
+
+    fn gitlab() -> Provider {
+        Provider {
+            id: "gl".into(),
+            name: "GitLab Duo".into(),
+            kind: ProviderKind::ThirdParty,
+            base_url: None,
+            auth_token: Some("sb-gl-test".into()),
+            env: BTreeMap::new(),
+            extra_args: Vec::new(),
+            preset_id: Some("gitlab_duo".into()),
+            sort_index: 2,
+            bridge_json: BridgeJson {
+                kind: Some(crate::providers::model::BridgeKind::GitlabDuo),
+                gitlab_url: Some("https://gitlab.com".into()),
+                gateway_url: None,
+                models: None,
+                default_model: None,
+            },
+            has_pat: false,
         }
     }
 
     #[test]
     fn official_row_is_seeded_and_sorts_first() {
         let (_d, db) = fresh();
-        db.upsert_provider(&glm()).unwrap();
+        db.upsert_provider(&glm(), None).unwrap();
         let all = db.list_providers().unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id, OFFICIAL_PROVIDER_ID);
@@ -225,11 +338,11 @@ mod tests {
     #[test]
     fn upsert_roundtrips_and_updates_in_place() {
         let (_d, db) = fresh();
-        db.upsert_provider(&glm()).unwrap();
+        db.upsert_provider(&glm(), None).unwrap();
         let mut p = db.get_provider("p1").unwrap().expect("provider");
         assert_eq!(p, glm());
         p.name = "GLM (edited)".into();
-        db.upsert_provider(&p).unwrap();
+        db.upsert_provider(&p, None).unwrap();
         assert_eq!(db.get_provider("p1").unwrap().unwrap().name, "GLM (edited)");
         assert_eq!(db.list_providers().unwrap().len(), 2);
     }
@@ -248,7 +361,7 @@ mod tests {
         let (_d, db) = fresh();
         let mut official = db.get_provider(OFFICIAL_PROVIDER_ID).unwrap().unwrap();
         official.extra_args = vec!["--dangerously-skip-permissions".to_string()];
-        db.upsert_provider(&official).unwrap();
+        db.upsert_provider(&official, None).unwrap();
 
         let back = db.get_provider(OFFICIAL_PROVIDER_ID).unwrap().unwrap();
         assert_eq!(back.extra_args, vec!["--dangerously-skip-permissions"]);
@@ -271,8 +384,10 @@ mod tests {
             extra_args: vec!["--continue".to_string()],
             preset_id: None,
             sort_index: 0,
+            bridge_json: BridgeJson::default(),
+            has_pat: false,
         };
-        db.upsert_provider(&hijacked).unwrap();
+        db.upsert_provider(&hijacked, None).unwrap();
 
         let back = db.get_provider(OFFICIAL_PROVIDER_ID).unwrap().unwrap();
         assert_eq!(back.kind, ProviderKind::Official);
@@ -286,7 +401,7 @@ mod tests {
     #[test]
     fn third_party_provider_can_be_deleted() {
         let (_d, db) = fresh();
-        db.upsert_provider(&glm()).unwrap();
+        db.upsert_provider(&glm(), None).unwrap();
         db.delete_provider("p1").unwrap();
         assert!(db.get_provider("p1").unwrap().is_none());
     }
@@ -294,7 +409,7 @@ mod tests {
     #[test]
     fn default_provider_roundtrips_with_null_prior_values() {
         let (_d, db) = fresh();
-        db.upsert_provider(&glm()).unwrap();
+        db.upsert_provider(&glm(), None).unwrap();
         let managed = BTreeMap::from([
             ("ANTHROPIC_BASE_URL".to_string(), None),
             (
@@ -318,9 +433,79 @@ mod tests {
     #[test]
     fn clear_default_removes_state() {
         let (_d, db) = fresh();
-        db.upsert_provider(&glm()).unwrap();
+        db.upsert_provider(&glm(), None).unwrap();
         db.set_default_provider("p1", &BTreeMap::new(), 1).unwrap();
         db.clear_default_provider().unwrap();
         assert!(db.get_default_provider().unwrap().is_none());
+    }
+
+    #[test]
+    fn bridge_json_roundtrips_and_marks_the_row_as_a_bridge() {
+        let (_d, db) = fresh();
+        db.upsert_provider(&gitlab(), None).unwrap();
+        let back = db.get_provider("gl").unwrap().expect("bridge row");
+        assert_eq!(back.bridge_json, gitlab().bridge_json);
+        assert!(back.is_bridge());
+        assert_eq!(back.auth_token.as_deref(), Some("sb-gl-test"));
+        assert!(!back.has_pat, "no secret has been written yet");
+    }
+
+    #[test]
+    fn pat_tri_state_keeps_clears_and_sets() {
+        let (_d, db) = fresh();
+        db.upsert_provider(&gitlab(), Some("pat-1")).unwrap();
+        assert_eq!(db.get_provider_pat("gl").unwrap().as_deref(), Some("pat-1"));
+        assert!(db.get_provider("gl").unwrap().unwrap().has_pat);
+
+        // None keeps the stored value.
+        db.upsert_provider(&gitlab(), None).unwrap();
+        assert_eq!(db.get_provider_pat("gl").unwrap().as_deref(), Some("pat-1"));
+
+        // Some("") clears it.
+        db.upsert_provider(&gitlab(), Some("")).unwrap();
+        assert_eq!(db.get_provider_pat("gl").unwrap(), None);
+        assert!(!db.get_provider("gl").unwrap().unwrap().has_pat);
+
+        // Some(value) replaces it.
+        db.upsert_provider(&gitlab(), Some("pat-2")).unwrap();
+        assert_eq!(db.get_provider_pat("gl").unwrap().as_deref(), Some("pat-2"));
+    }
+
+    #[test]
+    fn a_secret_never_survives_conversion_to_a_plain_provider() {
+        let (_d, db) = fresh();
+        db.upsert_provider(&gitlab(), Some("pat-1")).unwrap();
+        let mut plain = glm();
+        plain.id = "gl".into();
+        db.upsert_provider(&plain, None).unwrap();
+        assert_eq!(db.get_provider_pat("gl").unwrap(), None);
+        assert!(!db.get_provider("gl").unwrap().unwrap().is_bridge());
+    }
+
+    #[test]
+    fn deleting_a_provider_deletes_its_secret() {
+        let (_d, db) = fresh();
+        db.upsert_provider(&gitlab(), Some("pat-1")).unwrap();
+        db.delete_provider("gl").unwrap();
+        assert_eq!(db.get_provider_pat("gl").unwrap(), None);
+    }
+
+    #[test]
+    fn two_bridge_rows_cannot_share_a_client_key() {
+        let (_d, db) = fresh();
+        db.upsert_provider(&gitlab(), None).unwrap();
+        let mut second = gitlab();
+        second.id = "gl2".into();
+        second.name = "GitLab Duo (second)".into();
+        assert!(db.upsert_provider(&second, None).is_err());
+    }
+
+    #[test]
+    fn the_official_row_never_keeps_bridge_json() {
+        let (_d, db) = fresh();
+        let mut official = db.get_provider(OFFICIAL_PROVIDER_ID).unwrap().unwrap();
+        official.bridge_json = gitlab().bridge_json;
+        db.upsert_provider(&official, None).unwrap();
+        assert!(!db.get_provider(OFFICIAL_PROVIDER_ID).unwrap().unwrap().is_bridge());
     }
 }

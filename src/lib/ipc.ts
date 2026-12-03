@@ -54,10 +54,12 @@ export const ipc = {
 
   // Providers pillar
   listProviders: () => commands.listProviders().then(unwrap),
-  upsertProvider: (p: import('./generated/bindings').Provider) =>
-    commands.upsertProvider(p).then(unwrap),
+  upsertProvider: (p: import('./generated/bindings').Provider, pat: string | null = null) =>
+    commands.upsertProvider(p, pat).then(unwrap),
   deleteProvider: (id: string) => commands.deleteProvider(id).then(unwrap),
   listProviderPresets: () => commands.listProviderPresets().then(unwrap),
+  listGitlabModels: () => commands.listGitlabModels().then(unwrap),
+  gitlabBridgeStatus: () => commands.gitlabBridgeStatus().then(unwrap),
   listAvailableTerminals: () => commands.listAvailableTerminals().then(unwrap),
   launchProviderSession: (
     providerId: string,

@@ -30,10 +30,12 @@ tauri-plugin-updater = "2"
 window-vibrancy = "0.5"
 
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+socket2 = "0.6"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 notify = "7"
@@ -75,11 +77,14 @@ windows-sys = { version = "0.59", features = [
   # GetShortPathNameW — the 8.3 form of the bridge path for profile paths that
   # contain a space (statusline_setup/windows.rs).
   "Win32_Storage_FileSystem",
+  # setsockopt(SO_EXCLUSIVEADDRUSE) for the GitLab bridge's loopback listener.
+  "Win32_Networking_WinSock",
 ] }
 winreg = "0.55"
 
 [dev-dependencies]
 futures = "0.3"
+tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 mockito = "1"
 pretty_assertions = "1"

@@ -347,9 +347,9 @@ async listProviders() : Promise<Result<Provider[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async upsertProvider(provider: Provider) : Promise<Result<null, string>> {
+async upsertProvider(provider: Provider, pat: string | null) : Promise<Result<Provider, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("upsert_provider", { provider }) };
+    return { status: "ok", data: await TAURI_INVOKE("upsert_provider", { provider, pat }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -366,6 +366,22 @@ async deleteProvider(id: string) : Promise<Result<null, string>> {
 async listProviderPresets() : Promise<Result<PresetInfo[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_provider_presets") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listGitlabModels() : Promise<Result<ModelInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_gitlab_models") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async gitlabBridgeStatus() : Promise<Result<BridgeStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("gitlab_bridge_status") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -539,6 +555,39 @@ email: string;
 account_uuid: string; org_name: string | null; org_uuid: string | null; subscription_type: string | null; source: AddSource; is_active: boolean; cached_usage: CachedUsage | null; last_error: string | null }
 export type AddSource = "OAuth" | "ImportedFromClaudeCode" | "LongLivedToken"
 export type AuthSource = "OAuth" | "ClaudeCode"
+/**
+ * Settings a bridge-backed provider needs. Persisted as one JSON column so a
+ * future bridge kind does not need another migration.
+ */
+export type BridgeJson = { 
+/**
+ * `None` means this is an ordinary provider, not a bridge provider.
+ */
+kind: BridgeKind | null; 
+/**
+ * GitLab instance used to mint the short-lived gateway token.
+ */
+gitlab_url: string | null; 
+/**
+ * Test-only override for the gateway endpoint. Rejected on IPC saves.
+ */
+gateway_url: string | null; 
+/**
+ * Upstream model ids the user wants offered in the form. `None` means
+ * the built-in default set. Hiding a model only filters the UI; the
+ * bridge still accepts the whole catalogue.
+ */
+models: string[] | null; 
+/**
+ * Upstream id used for `ANTHROPIC_MODEL`. `None` means the recommended
+ * default for the enabled set.
+ */
+default_model: string | null }
+/**
+ * Providers whose traffic has to pass through a bridge process inside
+ * Switchboard instead of reaching their endpoint directly.
+ */
+export type BridgeKind = "gitlab_duo"
 export type BridgeState = { kind: "off" } | 
 /**
  * No config home and no global config: Claude Code isn't installed here.
@@ -564,6 +613,7 @@ export type BridgeState = { kind: "off" } |
  * `settings.json` can't be edited as it is.
  */
 { kind: "edit_refused"; message: string }
+export type BridgeStatus = { running: boolean; port: number | null; error: string | null; active_sessions: number }
 export type BridgeTargetStatus = { 
 /**
  * Empty when the config folder doesn't exist yet.
@@ -637,6 +687,15 @@ export type LaunchSurface =
  * extension builds its own argv. The UI states that at launch time.
  */
 "vs_code_tab"
+/**
+ * The model family a catalogue entry belongs to. Used to derive the
+ * `/model opus|sonnet|haiku|fable` aliases from the enabled set.
+ */
+export type ModelFamily = "opus" | "sonnet" | "haiku" | "fable"
+/**
+ * Serializable mirror of a catalogue entry for the form.
+ */
+export type ModelInfo = { id: string; name: string; family: ModelFamily; default_visible: boolean }
 export type ModelStats = { model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; cost_usd: number }
 /**
  * What the consent panel needs, gathered without changing any setting.
@@ -657,7 +716,7 @@ original_command: string | null; original_direct: string | null; original_via_br
 /**
  * Serializable mirror of `Preset` for the frontend.
  */
-export type PresetInfo = { id: string; name: string; base_url: string; website: string; env: Partial<{ [key in string]: string }> }
+export type PresetInfo = { id: string; name: string; base_url: string; website: string; env: Partial<{ [key in string]: string }>; bridge: BridgeKind | null }
 export type PricingEntry = { prefix: string; input_per_mtok: number; output_per_mtok: number; cache_read_per_mtok: number; cache_5m_per_mtok: number; cache_1h_per_mtok: number; 
 /**
  * Optional 1M-context tier (Sonnet 4 only at time of writing). When
@@ -673,7 +732,12 @@ export type Provider = { id: string; name: string; kind: ProviderKind; base_url:
  * script execs the binary directly and so bypasses shell functions —
  * e.g. a `claude()` wrapper that injects --dangerously-skip-permissions.
  */
-extra_args: string[]; preset_id: string | null; sort_index: number }
+extra_args: string[]; preset_id: string | null; sort_index: number; bridge_json: BridgeJson; 
+/**
+ * Computed when the row is read. Never stored on the provider row and
+ * never accepted from the caller.
+ */
+has_pat: boolean }
 export type ProviderKind = 
 /**
  * Anthropic via the accounts subsystem. Applies no env overrides.
@@ -897,6 +961,13 @@ export type WarmupOutcome =
  */
 "AtRateLimit" | 
 /**
+ * The request was refused, and not because of a usage limit: a 429 that
+ * carries none of the `anthropic-ratelimit-*` headers a limit does. Seen
+ * in the wild on an account at 0% of its 5-hour window. `detail` says what
+ * came back (status, request id) in a form a person can read.
+ */
+{ Refused: { detail: string } } | 
+/**
  * 5xx — Anthropic server. Retry-once policy already applied.
  */
 "AnthropicServerError" | 
@@ -907,14 +978,7 @@ export type WarmupOutcome =
 /**
  * Other / unknown HTTP status.
  */
-{ OtherFailure: { status: number } } | 
-/**
- * The request was refused, and not because of a usage limit: a 429 that
- * carries none of the `anthropic-ratelimit-*` headers a limit does. Seen
- * in the wild on an account at 0% of its 5-hour window. `detail` says what
- * came back (status, request id) in a form a person can read.
- */
-{ Refused: { detail: string } }
+{ OtherFailure: { status: number } }
 
 /** tauri-specta globals **/
 

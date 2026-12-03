@@ -8,9 +8,12 @@
 //! is therefore the default path; `default_env` is opt-in and guarded.
 
 pub mod default_env;
+pub mod gitlab_bridge;
 pub mod launcher;
 pub mod model;
+pub mod models;
 pub mod presets;
+pub mod save;
 pub mod store;
 
 pub use model::{Provider, ProviderKind};

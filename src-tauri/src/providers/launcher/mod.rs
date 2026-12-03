@@ -11,10 +11,12 @@ pub mod discover;
 pub mod script;
 pub mod vscode;
 
+use crate::providers::gitlab_bridge::BridgeEndpoint;
 use crate::providers::model::Provider;
 use anyhow::{anyhow, Context, Result};
 use script::ScriptFlavor;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -76,6 +78,34 @@ pub struct LaunchSpec {
     /// reaches the script verbatim.
     pub permission_mode: Option<String>,
     pub surface: LaunchSurface,
+    /// Present only for a bridge row, filled by the launch command after
+    /// `ensure_started`. A bridge script without it must never be written.
+    pub bridge_endpoint: Option<BridgeEndpoint>,
+}
+
+impl LaunchSpec {
+    /// The only function a launcher may use to obtain a provider's env. For
+    /// an ordinary provider it is `Provider::resolved_env`; for a bridge row
+    /// it adds the live endpoint and the routing key, which are exactly the
+    /// values the bridge exists to keep out of the stored provider.
+    pub fn resolved_env(&self) -> Result<BTreeMap<String, String>> {
+        if !self.provider.is_bridge() {
+            return Ok(self.provider.resolved_env());
+        }
+        let endpoint = self.bridge_endpoint.as_ref().ok_or_else(|| {
+            anyhow!("Switchboard's GitLab bridge is not running.")
+        })?;
+        let key = self
+            .provider
+            .auth_token
+            .as_deref()
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| anyhow!("This GitLab Duo provider has no client key."))?;
+        let mut env = self.provider.resolved_env();
+        env.insert("ANTHROPIC_BASE_URL".to_string(), endpoint.base_url.clone());
+        env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), key.to_string());
+        Ok(env)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -101,8 +131,11 @@ const CANDIDATES: &[Terminal] = &[
     Terminal::WezTerm,
 ];
 
+/// Windows Terminal first when it is installed: conhost renders Claude Code's
+/// Unicode glyphs as `?`, while Windows Terminal uses the user's font and
+/// Unicode fallback. PowerShell stays as the always-present fallback.
 #[cfg(not(target_os = "macos"))]
-const CANDIDATES: &[Terminal] = &[Terminal::PowerShell, Terminal::WindowsTerminal];
+const CANDIDATES: &[Terminal] = &[Terminal::WindowsTerminal, Terminal::PowerShell];
 
 /// Every place a given terminal's bundle can legitimately live, in probe
 /// order.
@@ -249,7 +282,7 @@ pub fn write_script_with_binary(
     claude: &Path,
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).context("create launch script dir")?;
-    let env = spec.provider.resolved_env();
+    let env = spec.resolved_env()?;
     let body = script::render(&script::ScriptSpec {
         flavor: spec.terminal.flavor(),
         cwd: &spec.cwd.to_string_lossy(),
@@ -372,7 +405,7 @@ pub fn launch(spec: &LaunchSpec) -> Result<String> {
     if spec.surface == LaunchSurface::VsCodeTab {
         // No script: the extension spawns the CLI itself, so the env travels on
         // the `code` process rather than through a file we generate.
-        let env = spec.provider.resolved_env();
+        let env = spec.resolved_env()?;
         return vscode::launch(
             &spec.cwd,
             &env,
@@ -435,9 +468,7 @@ fn uuid_v4() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Only the unix-gated script-writing tests build a Provider.
-    #[cfg(unix)]
-    use crate::providers::model::ProviderKind;
+    use crate::providers::model::{BridgeJson, BridgeKind, ProviderKind};
     use std::collections::BTreeMap;
     use tempfile::tempdir;
 
@@ -456,7 +487,102 @@ mod tests {
             extra_args: vec!["--dangerously-skip-permissions".to_string()],
             preset_id: Some("glm".into()),
             sort_index: 1,
+            bridge_json: crate::providers::model::BridgeJson::default(),
+            has_pat: false,
         }
+    }
+
+    fn bridge_provider() -> Provider {
+        Provider {
+            id: "gl".into(),
+            name: "GitLab Duo".into(),
+            kind: ProviderKind::ThirdParty,
+            base_url: None,
+            auth_token: Some("sb-gl-test".into()),
+            env: BTreeMap::from([
+                ("ANTHROPIC_MODEL".to_string(), "gitlab-sonnet-5-5".to_string()),
+                (
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
+                    "gitlab-haiku-4-5-20251001".to_string(),
+                ),
+            ]),
+            extra_args: Vec::new(),
+            preset_id: Some("gitlab_duo".into()),
+            sort_index: 2,
+            bridge_json: BridgeJson {
+                kind: Some(BridgeKind::GitlabDuo),
+                gitlab_url: Some("https://gitlab.com".into()),
+                gateway_url: None,
+                models: None,
+                default_model: None,
+            },
+            has_pat: true,
+        }
+    }
+
+    fn spec(provider: Provider, endpoint: Option<BridgeEndpoint>) -> LaunchSpec {
+        LaunchSpec {
+            provider,
+            cwd: PathBuf::from("/work"),
+            terminal: Terminal::Ghostty,
+            resume_session_id: None,
+            permission_mode: None,
+            surface: LaunchSurface::Terminal,
+            bridge_endpoint: endpoint,
+        }
+    }
+
+    #[test]
+    fn a_bridge_spec_without_an_endpoint_refuses_to_build_env() {
+        let error = spec(bridge_provider(), None).resolved_env().unwrap_err();
+        assert!(error.to_string().contains("not running"));
+    }
+
+    #[test]
+    fn a_bridge_spec_adds_the_live_endpoint_and_key() {
+        let env = spec(
+            bridge_provider(),
+            Some(BridgeEndpoint { base_url: "http://127.0.0.1:47821".into(), port: 47821 }),
+        )
+        .resolved_env()
+        .unwrap();
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:47821")
+        );
+        assert_eq!(
+            env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sb-gl-test")
+        );
+        assert_eq!(
+            env.get("ANTHROPIC_MODEL").map(String::as_str),
+            Some("gitlab-sonnet-5-5")
+        );
+    }
+
+    #[test]
+    fn an_ordinary_spec_is_unchanged_by_the_builder() {
+        let mut provider = bridge_provider();
+        provider.bridge_json = BridgeJson::default();
+        provider.base_url = Some("https://api.z.ai/api/anthropic".into());
+        let env = spec(provider, None).resolved_env().unwrap();
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("https://api.z.ai/api/anthropic")
+        );
+        assert_eq!(
+            env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sb-gl-test")
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn windows_terminal_is_preferred_over_conhost() {
+        // conhost renders the CLI's Unicode glyphs as '?', so when both are
+        // installed the UI must default to Windows Terminal.
+        assert_eq!(CANDIDATES.first(), Some(&Terminal::WindowsTerminal));
+        assert_eq!(CANDIDATES.last(), Some(&Terminal::PowerShell));
     }
 
     #[test]
@@ -689,6 +815,7 @@ mod tests {
             resume_session_id: None,
             permission_mode: None,
             surface: LaunchSurface::Terminal,
+            bridge_endpoint: None,
         };
         // The binary path is supplied rather than resolved, so this runs even
         // where Claude Code is not installed — see write_script_with_binary.
@@ -721,6 +848,7 @@ mod tests {
             resume_session_id: None,
             permission_mode: None,
             surface: LaunchSurface::Terminal,
+            bridge_endpoint: None,
         };
         let path = write_script_with_binary(&spec, dir.path(), Path::new("/usr/bin/true")).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();

@@ -98,7 +98,15 @@ CREATE TABLE IF NOT EXISTS providers (
     env_json     TEXT NOT NULL DEFAULT '{}',
     extra_args   TEXT NOT NULL DEFAULT '[]',
     preset_id    TEXT,
-    sort_index   INTEGER NOT NULL DEFAULT 0
+    sort_index   INTEGER NOT NULL DEFAULT 0,
+    bridge_json  TEXT NOT NULL DEFAULT '{}'
+);
+
+-- Bridge providers keep their upstream PAT away from the provider row so it
+-- can never serialize into the WebView, a launch script, or a specta binding.
+CREATE TABLE IF NOT EXISTS provider_secrets (
+    provider_id TEXT PRIMARY KEY,
+    pat         TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS provider_default (

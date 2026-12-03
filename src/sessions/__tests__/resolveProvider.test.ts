@@ -13,6 +13,8 @@ function provider(id: string, env: Record<string, string>, sortIndex = 1): Provi
     extra_args: [],
     preset_id: null,
     sort_index: sortIndex,
+    bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
+    has_pat: false,
   };
 }
 
@@ -26,6 +28,8 @@ const official: Provider = {
   extra_args: [],
   preset_id: null,
   sort_index: 0,
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null, models: null, default_model: null },
+  has_pat: false,
 };
 
 describe('resolveProvider', () => {
@@ -73,6 +77,28 @@ describe('resolveProvider', () => {
     const a = provider('bbb', { ANTHROPIC_MODEL: 'dup' }, 5);
     const b = provider('aaa', { ANTHROPIC_MODEL: 'dup' }, 2);
     expect(resolveProvider('dup', [a, b])).toEqual({ kind: 'resolved', providerId: 'aaa' });
+  });
+
+  it('resolves an older gitlab-* model to the only bridge provider', () => {
+    const bridge = {
+      ...provider('gl', { ANTHROPIC_MODEL: 'gitlab-sonnet-5-5' }),
+      bridge_json: {
+        kind: 'gitlab_duo' as const,
+        gitlab_url: 'https://gitlab.com',
+        gateway_url: null,
+        models: null,
+        default_model: 'gitlab-sonnet-5-5',
+      },
+    };
+    expect(resolveProvider('gitlab-opus-4-7', [official, bridge])).toEqual({
+      kind: 'resolved',
+      providerId: 'gl',
+    });
+    // Explicit pins still win.
+    expect(resolveProvider('gitlab-sonnet-5-5', [official, bridge])).toEqual({
+      kind: 'resolved',
+      providerId: 'gl',
+    });
   });
 
   it('falls back to official for claude-* ids', () => {

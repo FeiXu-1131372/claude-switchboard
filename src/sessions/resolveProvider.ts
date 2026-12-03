@@ -44,6 +44,16 @@ export function resolveProvider(model: string | null, providers: Provider[]): Re
     }
   }
 
+  // A namespaced GitLab model that is not one of the six active pins (an
+  // older catalogue entry, or a model chosen with --model) still belongs to
+  // the bridge provider when there is only one.
+  if (needle.startsWith('gitlab-')) {
+    const bridges = ordered.filter((p) => p.bridge_json.kind !== null);
+    if (bridges.length === 1) {
+      return { kind: 'resolved', providerId: bridges[0].id };
+    }
+  }
+
   // Only a genuine Anthropic id falls back to official. A relay id that
   // merely looks Anthropic-style (claude-sonnet-4-5-thinking) reaches here
   // when its provider has been deleted, and must prompt rather than resume
