@@ -224,6 +224,59 @@ pub fn to_namespaced(upstream: &str) -> Option<String> {
     Some(format!("{NAMESPACE}{suffix}"))
 }
 
+pub fn newest_upstream(family: ModelFamily) -> &'static str {
+    CATALOGUE
+        .iter()
+        .find(|entry| entry.family == family)
+        .map(|entry| entry.id)
+        .unwrap_or(CATALOGUE[0].id)
+}
+
+fn family_of(name: &str) -> Option<ModelFamily> {
+    let lower = name.to_lowercase();
+    if lower.contains("opus") {
+        Some(ModelFamily::Opus)
+    } else if lower.contains("sonnet") {
+        Some(ModelFamily::Sonnet)
+    } else if lower.contains("haiku") {
+        Some(ModelFamily::Haiku)
+    } else if lower.contains("fable") || lower.contains("mythos") {
+        Some(ModelFamily::Fable)
+    } else {
+        None
+    }
+}
+
+/// Request mapping for the bridge: a known id (namespaced or raw) maps to
+/// itself; anything else falls back by family substring, so a Claude Code
+/// build that asks for an id GitLab retired still gets a working model.
+pub fn resolve_requested(requested: &str) -> (&'static str, bool) {
+    if let Some(upstream) = to_upstream(requested) {
+        return (upstream, true);
+    }
+    let family = family_of(requested).unwrap_or(ModelFamily::Sonnet);
+    (newest_upstream(family), false)
+}
+
+/// Response rewrite: always produce a `gitlab-` id. Known upstream ids map
+/// through the catalogue; an unknown id falls back to its family's newest
+/// known namespaced id, or to a cleaned-up namespaced form.
+pub fn namespaced_for(upstream: &str) -> String {
+    if let Some(namespaced) = to_namespaced(upstream) {
+        return namespaced;
+    }
+    if let Some(family) = family_of(upstream) {
+        if let Some(namespaced) = to_namespaced(newest_upstream(family)) {
+            return namespaced;
+        }
+    }
+    let suffix = upstream
+        .strip_prefix("claude-")
+        .unwrap_or(upstream)
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+    format!("{NAMESPACE}{suffix}")
+}
+
 /// Replace the six Claude Code model variables with values derived from the
 /// enabled set and the chosen default. Any other env entry is left alone.
 pub fn apply_model_env(
@@ -330,6 +383,28 @@ mod tests {
             env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").map(String::as_str),
             Some("200000")
         );
+    }
+
+    #[test]
+    fn unknown_requested_ids_fall_back_by_family() {
+        assert_eq!(resolve_requested("claude-sonnet-4-5"), ("claude-sonnet-5-5", false));
+        assert_eq!(resolve_requested("gitlab-opus-9"), ("claude-opus-5", false));
+        assert_eq!(
+            resolve_requested("some-haiku-name"),
+            ("claude-haiku-4-5-20251001", false)
+        );
+        assert_eq!(resolve_requested("mystery-model"), ("claude-sonnet-5-5", false));
+    }
+
+    #[test]
+    fn every_response_model_becomes_namespaced() {
+        assert_eq!(namespaced_for("claude-opus-5"), "gitlab-opus-5");
+        assert_eq!(
+            namespaced_for("claude-sonnet-9-9"),
+            "gitlab-sonnet-5-5"
+        );
+        assert_eq!(namespaced_for("weird-model"), "gitlab-weird-model");
+        assert!(namespaced_for("claude-opus-4-6").starts_with("gitlab-"));
     }
 
     #[test]

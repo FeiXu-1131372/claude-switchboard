@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## v1.5.2 — 2026-11-13
+### Added
+
+- **GitLab Duo provider.** Run Claude Code against a GitLab Duo Enterprise seat. Switchboard runs a loopback bridge that exchanges a personal access token for GitLab's one-hour gateway token, maps the model ids in both directions, and rewrites every response model to a `gitlab-` id so a GitLab session is never mistaken for a first-party Anthropic one. The provider form starts with the newest Opus, Sonnet, Haiku and Fable models; untick any you do not want to see, and pick the default from the rest. The bridge must stay running while a session is active, and GitLab Duo cannot be the global default. See `docs/gitlab-duo.md`.
+
+## v1.5.2 - 2026-11-13
 
 ### Changed
 

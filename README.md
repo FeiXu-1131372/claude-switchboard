@@ -170,13 +170,14 @@ The numbers come from your local Claude Code transcripts, priced per model, incl
 
 ## Point Claude Code at any endpoint
 
-**Run Claude Code against GLM, Kimi, DeepSeek, MiniMax, OpenRouter or your own endpoint, one session at a time, without touching your shell.**
+**Run Claude Code against GLM, Kimi, DeepSeek, MiniMax, OpenRouter, GitLab Duo or your own endpoint, one session at a time, without touching your shell.**
 
 <p align="center">
   <img src="docs/screenshots/macos-providers.png" alt="Providers tab: Anthropic as the default, then three third-party endpoints, each with its model, a Set default action and a Launch button" width="880" />
 </p>
 
-- **Add a provider** from a preset (GLM, Kimi, DeepSeek, MiniMax, OpenRouter) or a custom base URL. A preset pins every `/model` alias and the context-window settings, because an alias left unset would resolve to an Anthropic model the endpoint cannot serve.
+- **Add a provider** from a preset (GLM, Kimi, DeepSeek, MiniMax, OpenRouter, GitLab Duo) or a custom base URL. A preset pins every `/model` alias and the context-window settings, because an alias left unset would resolve to an Anthropic model the endpoint cannot serve.
+- **GitLab Duo** runs through a local bridge: add a personal access token with the `ai_features` scope and a Duo Enterprise seat, tick the models you want in the default-model list, and launch. The app has to stay running; see [docs/gitlab-duo.md](docs/gitlab-duo.md).
 - **Launch** opens a terminal with that provider's credentials for that one session. Nothing global changes, so several providers can run side by side, and your own launch scripts keep working.
 - **Set default** makes a provider the default for bare `claude` runs. This writes `~/.claude/settings.json`: Switchboard backs the file up first, asks before overwriting any `ANTHROPIC_*` key it did not write, and restores your values when you turn it off.
 
@@ -357,6 +358,7 @@ Your old install is left in place, so you can still open `Claude Limits.app`.
 - **No telemetry and no analytics.**
 - **Outbound traffic goes to Anthropic's official API only**, unless you add a third-party provider.
 - **Third-party providers are third parties.** A session launched against one sends your prompts to that provider's endpoint, not to Anthropic. Switchboard stores the API key you give it locally and sends it only to that endpoint.
+- **The GitLab Duo bridge listens on loopback only.** It accepts the per-provider client key, rejects browser origins and foreign `Host` headers, and keeps the GitLab token in memory. While Switchboard is not running, an earlier session keeps retrying its old port; nothing else can bind it while the app is up.
 - **Setting a default provider writes one file**, `~/.claude/settings.json`, with a backup and an undo record.
 - **Live usage edits one setting**, `statusLine.command`, after a consent screen, and restores it exactly when turned off.
 - **Warm-up is opt-in.** With your consent per account, Switchboard starts the 5-hour window by having Claude Code (or, if it isn't installed, the API directly) send a one-word message to Haiku. Nothing else is ever sent, and you can revoke it at any time.

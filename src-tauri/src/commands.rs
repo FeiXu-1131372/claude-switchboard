@@ -1629,6 +1629,9 @@ pub async fn upsert_provider(
         .db
         .upsert_provider(&saved, pat.as_deref())
         .map_err(|e| e.to_string())?;
+    if let Err(e) = state.gitlab_bridge.refresh_routes(&state.db).await {
+        tracing::warn!("GitLab bridge key map refresh failed: {e:#}");
+    }
     state
         .db
         .get_provider(&saved.id)
@@ -1659,7 +1662,11 @@ pub async fn delete_provider(id: String, state: State<'_, Arc<AppState>>) -> Res
             state.db.clear_default_provider().map_err(|e| e.to_string())?;
         }
     }
-    state.db.delete_provider(&id).map_err(|e| e.to_string())
+    state.db.delete_provider(&id).map_err(|e| e.to_string())?;
+    if let Err(e) = state.gitlab_bridge.refresh_routes(&state.db).await {
+        tracing::warn!("GitLab bridge key map refresh failed: {e:#}");
+    }
+    Ok(())
 }
 
 #[command]
@@ -1698,15 +1705,49 @@ pub async fn launch_provider_session(
         .get_provider(&provider_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no provider with id {provider_id}"))?;
-    let spec = LaunchSpec {
+    let is_bridge = provider.is_bridge();
+    let mut spec = LaunchSpec {
         provider,
         cwd: PathBuf::from(cwd),
         terminal,
         resume_session_id,
         permission_mode,
         surface: surface.unwrap_or_default(),
+        bridge_endpoint: None,
     };
+
+    if is_bridge {
+        // settings.json env overrides the per-process env, so a global
+        // default would silently hijack this session.
+        if let Some(default) = state.db.get_default_provider().map_err(|e| e.to_string())? {
+            let name = state
+                .db
+                .get_provider(&default.provider_id)
+                .ok()
+                .flatten()
+                .map(|p| p.name)
+                .unwrap_or_else(|| "Another provider".to_string());
+            return Err(format!(
+                "{name} is the default for every Claude Code session and overrides this one. Turn the default off to launch GitLab Duo."
+            ));
+        }
+        let endpoint = state
+            .gitlab_bridge
+            .ensure_started(state.db.clone())
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        spec.bridge_endpoint = Some(endpoint);
+    }
+
     launcher::launch(&spec).map_err(|e| format!("{e:#}"))
+}
+
+#[command]
+#[specta::specta]
+pub async fn gitlab_bridge_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::providers::gitlab_bridge::BridgeStatus, String> {
+    Ok(state.gitlab_bridge.status().await)
 }
 
 /// Whether a VS Code tab can be offered at all: both the `code` CLI and the
@@ -1734,6 +1775,12 @@ pub async fn get_provider_launch_command(
         .get_provider(&provider_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no provider with id {provider_id}"))?;
+    if provider.is_bridge() {
+        return Err(
+            "GitLab Duo sessions can only be launched from Switchboard while the bridge is running."
+                .to_string(),
+        );
+    }
     let spec = LaunchSpec {
         provider,
         cwd: PathBuf::from(cwd.clone()),
@@ -1743,6 +1790,7 @@ pub async fn get_provider_launch_command(
         // A copyable one-liner is inherently a shell command, so this path is
         // terminal-only regardless of the configured surface.
         surface: LaunchSurface::Terminal,
+        bridge_endpoint: None,
     };
     let script =
         launcher::write_script(&spec, &launcher::script_dir()).map_err(|e| format!("{e:#}"))?;

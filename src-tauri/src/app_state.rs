@@ -207,6 +207,8 @@ pub struct AppState {
     pub sessions_cache: RwLock<Option<(std::time::SystemTime, Vec<crate::sessions::SessionSummary>)>>,
     /// Turns "Live usage from Claude Code" (the statusline bridge) on and off.
     pub statusline_setup: Arc<crate::statusline_setup::BridgeManager>,
+    /// Local Anthropic-shaped endpoint for GitLab Duo providers.
+    pub gitlab_bridge: Arc<crate::providers::gitlab_bridge::GitlabBridge>,
 }
 
 #[derive(Debug, Clone, Copy)]

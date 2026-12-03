@@ -61,7 +61,27 @@ pub fn set_level(app: &AppHandle, usage: TrayUsage, paused: bool) {
         None => tooltip,
     };
 
+    // Only shown when a GitLab Duo row exists; it is a hint, and the Providers
+    // tab is authoritative for port/errors.
+    let tooltip = match gitlab_bridge_line(app) {
+        Some(line) => format!("{tooltip}\n{line}"),
+        None => tooltip,
+    };
+
     let _ = tray.set_tooltip(Some(tooltip));
+}
+
+fn gitlab_bridge_line(app: &AppHandle) -> Option<&'static str> {
+    use tauri::Manager;
+    let state = app.try_state::<std::sync::Arc<crate::app_state::AppState>>()?;
+    if !state.gitlab_bridge.has_providers_hint() {
+        return None;
+    }
+    Some(if state.gitlab_bridge.running_hint() {
+        "GitLab bridge: running"
+    } else {
+        "GitLab bridge: not running"
+    })
 }
 
 /// Name of the provider currently set as the global default, if any.

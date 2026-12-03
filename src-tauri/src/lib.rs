@@ -161,6 +161,7 @@ pub fn run() {
             commands::delete_provider,
             commands::list_provider_presets,
             commands::list_gitlab_models,
+            commands::gitlab_bridge_status,
             commands::list_available_terminals,
             commands::vscode_tab_available,
             commands::launch_provider_session,
@@ -223,6 +224,7 @@ pub fn run() {
             commands::delete_provider,
             commands::list_provider_presets,
             commands::list_gitlab_models,
+            commands::gitlab_bridge_status,
             commands::list_available_terminals,
             commands::vscode_tab_available,
             commands::launch_provider_session,
@@ -292,6 +294,10 @@ pub fn run() {
         })
         .unwrap_or_default();
 
+    let gitlab_bridge = Arc::new(providers::gitlab_bridge::GitlabBridge::new(
+        providers::gitlab_bridge::build_client().expect("gitlab bridge http client"),
+    ));
+
     let auth = Arc::new(auth::AuthOrchestrator::new(data_dir.clone(), http_client.clone()));
 
     let accounts = Arc::new(crate::auth::accounts::AccountManager::new(data_dir.clone()));
@@ -321,6 +327,7 @@ pub fn run() {
         tray_position_known: std::sync::atomic::AtomicBool::new(false),
         sessions_cache: parking_lot::RwLock::new(None),
         statusline_setup: Arc::new(statusline_setup::BridgeManager::new(data_dir.clone())),
+        gitlab_bridge,
     });
 
     // One-time per pricing revision: recompute historical event costs with
@@ -407,6 +414,25 @@ pub fn run() {
             if let Err(e) = state.db.seed_official_provider() {
                 tracing::warn!("failed to seed official provider row: {e:#}");
             }
+
+            // Start the GitLab bridge only when a bridge provider exists. The
+            // same runtime spawn pattern as the sweep below: setup runs on the
+            // main thread outside a Tokio context.
+            state.gitlab_bridge.set_app(app.handle().clone());
+            let has_bridge_rows =
+                crate::providers::gitlab_bridge::GitlabBridge::has_bridge_rows(&state.db);
+            state.gitlab_bridge.set_has_providers(has_bridge_rows);
+            if has_bridge_rows {
+                let bridge = state.gitlab_bridge.clone();
+                let db = state.db.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = bridge.start(db).await {
+                        tracing::error!("GitLab bridge failed to start: {e:#}");
+                        bridge.record_error(format!("{e:#}"));
+                    }
+                });
+            }
+
             match crate::providers::launcher::sweep_scripts(
                 &crate::providers::launcher::script_dir(),
             ) {
@@ -770,6 +796,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            if let tauri::RunEvent::Exit = _event {
+                use tauri::Manager;
+                let state: Arc<AppState> = _app.state::<Arc<AppState>>().inner().clone();
+                tauri::async_runtime::block_on(state.gitlab_bridge.stop());
+            }
             // Dock-click on macOS (NSApplicationDelegate applicationShouldHandleReopen):
             // when the user activates the app while no window is visible, the
             // popover stays hidden and the click looks broken. Re-show it.

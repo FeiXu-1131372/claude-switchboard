@@ -379,6 +379,14 @@ async listGitlabModels() : Promise<Result<ModelInfo[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async gitlabBridgeStatus() : Promise<Result<BridgeStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("gitlab_bridge_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listAvailableTerminals() : Promise<Result<Terminal[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_available_terminals") };
@@ -605,6 +613,7 @@ export type BridgeState = { kind: "off" } |
  * `settings.json` can't be edited as it is.
  */
 { kind: "edit_refused"; message: string }
+export type BridgeStatus = { running: boolean; port: number | null; error: string | null; active_sessions: number }
 export type BridgeTargetStatus = { 
 /**
  * Empty when the config folder doesn't exist yet.

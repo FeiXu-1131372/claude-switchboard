@@ -13,6 +13,12 @@ const ipcMock = vi.hoisted(() => ({
   setDefaultProvider: vi.fn().mockResolvedValue({ status: 'applied' }),
   clearDefaultProvider: vi.fn().mockResolvedValue([]), // returns drift-skipped keys
   getSettings: vi.fn().mockResolvedValue({ terminal: null }),
+  gitlabBridgeStatus: vi.fn().mockResolvedValue({
+    running: false,
+    port: null,
+    error: null,
+    active_sessions: 0,
+  }),
 }));
 vi.mock('../../lib/ipc', () => ({ ipc: ipcMock }));
 

@@ -59,6 +59,7 @@ export const ipc = {
   deleteProvider: (id: string) => commands.deleteProvider(id).then(unwrap),
   listProviderPresets: () => commands.listProviderPresets().then(unwrap),
   listGitlabModels: () => commands.listGitlabModels().then(unwrap),
+  gitlabBridgeStatus: () => commands.gitlabBridgeStatus().then(unwrap),
   listAvailableTerminals: () => commands.listAvailableTerminals().then(unwrap),
   launchProviderSession: (
     providerId: string,
