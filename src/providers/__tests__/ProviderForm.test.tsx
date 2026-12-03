@@ -295,6 +295,36 @@ describe('ProviderForm', () => {
     });
   });
 
+  it('does not carry a bridge client key into a third-party preset', async () => {
+    const bridge = {
+      id: 'gl',
+      name: 'GitLab Duo',
+      kind: 'third_party' as const,
+      base_url: null,
+      auth_token: 'sb-gl-routing-key',
+      env: { ANTHROPIC_MODEL: 'gitlab-sonnet-5-5' },
+      extra_args: [],
+      preset_id: 'gitlab_duo',
+      sort_index: 2,
+      bridge_json: {
+        kind: 'gitlab_duo' as const,
+        gitlab_url: 'https://gitlab.com',
+        gateway_url: null,
+        models: ['claude-opus-5', 'claude-sonnet-5-5'],
+        default_model: 'claude-sonnet-5-5',
+      },
+      has_pat: true,
+    };
+    ipcMock.listProviders.mockResolvedValue([bridge]);
+    render(
+      <ProviderForm providerId="gl" providerKind="third_party" onClose={vi.fn()} onSaved={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByLabelText(/gitlab url/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: 'glm' } });
+    await waitFor(() => expect(screen.getByLabelText(/api key/i)).toBeTruthy());
+    expect((screen.getByLabelText(/api key/i) as HTMLInputElement).value).toBe('');
+  });
+
   describe('the GitLab Duo preset', () => {
     async function openGitlabPreset() {
       render(<ProviderForm providerId={null} onClose={vi.fn()} onSaved={vi.fn()} />);
@@ -353,6 +383,13 @@ describe('ProviderForm', () => {
         expect(screen.getByRole('alert').textContent).toMatch(/personal access token/i),
       );
       expect(ipcMock.upsertProvider).not.toHaveBeenCalled();
+    });
+
+    it('switching to Custom leaves bridge mode instead of trapping the form', async () => {
+      await openGitlabPreset();
+      fireEvent.change(screen.getByLabelText(/preset/i), { target: { value: '' } });
+      await waitFor(() => expect(screen.getByLabelText(/base url/i)).toBeTruthy());
+      expect(screen.queryByLabelText(/gitlab personal access token/i)).toBeNull();
     });
   });
 });

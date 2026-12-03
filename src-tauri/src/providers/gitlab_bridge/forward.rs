@@ -65,9 +65,15 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Replace only the `model` string value, leaving every other byte of the
 /// event exactly as it arrived. That keeps SSE output deterministic even
-/// though the older JSON paths use hash maps.
+/// though the older JSON paths use hash maps. The event type is parsed rather
+/// than string-matched so upstream whitespace (`"type": "message_start"`)
+/// cannot make the rewrite silently skip.
 fn rewrite_message_start(payload: &[u8]) -> Option<Vec<u8>> {
-    find(payload, br#""type":"message_start""#)?;
+    let outer: HashMap<&str, &RawValue> = serde_json::from_slice(payload).ok()?;
+    let event_type: String = serde_json::from_str(outer.get("type")?.get()).ok()?;
+    if event_type != "message_start" {
+        return None;
+    }
     let key = find(payload, br#""model""#)?;
     let mut index = key + br#""model""#.len();
     while payload.get(index)?.is_ascii_whitespace() {
@@ -135,6 +141,10 @@ fn find_line_end(buf: &[u8]) -> Option<(usize, usize)> {
 /// events, preserving every line and terminator except a rewritten
 /// `message_start` data line. A trailing partial line is held until the next
 /// chunk or `finish`.
+/// A line or event that grows past this is flushed without rewriting rather
+/// than growing until the process aborts; real events are kilobytes.
+const SSE_BUFFER_LIMIT: usize = 32 * 1024 * 1024;
+
 pub struct SseRewriter {
     pending: Vec<u8>,
     event: Vec<u8>,
@@ -148,6 +158,13 @@ impl SseRewriter {
     pub fn push(&mut self, chunk: &[u8]) -> Bytes {
         self.pending.extend_from_slice(chunk);
         let mut out = Vec::new();
+        if self.pending.len() + self.event.len() > SSE_BUFFER_LIMIT {
+            out.extend_from_slice(&self.event);
+            out.extend_from_slice(&self.pending);
+            self.event.clear();
+            self.pending.clear();
+            return Bytes::from(out);
+        }
         while let Some((end, term_len)) = find_line_end(&self.pending) {
             let line = self.pending.get(..end).unwrap_or_default().to_vec();
             let terminator = self
@@ -244,6 +261,18 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "data: {\"type\":\"message_start\",\"message\":{\"model\":\"gitlab-opus-5\"}}\r\r"
+        );
+    }
+
+    #[test]
+    fn message_start_with_upstream_whitespace_still_rewrites() {
+        let event = "data: {\"type\": \"message_start\", \"message\": {\"model\": \"claude-opus-5\"}}\n\n";
+        let mut rewriter = SseRewriter::new();
+        let mut out = rewriter.push(event.as_bytes()).to_vec();
+        out.extend_from_slice(&rewriter.finish());
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "data: {\"type\": \"message_start\", \"message\": {\"model\": \"gitlab-opus-5\"}}\n\n"
         );
     }
 

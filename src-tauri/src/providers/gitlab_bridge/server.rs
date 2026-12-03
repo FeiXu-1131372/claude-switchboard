@@ -25,7 +25,6 @@ use std::time::Instant;
 pub const MAX_BODY: usize = 32 * 1024 * 1024;
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const USER_AGENT: &str = "claude-switchboard-gitlab-bridge/1.0";
 
 #[derive(Clone)]
 pub struct ServerState {
@@ -66,7 +65,9 @@ async fn guard(State(state): State<ServerState>, request: Request<Body>, next: N
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| host == loopback || host == localhost);
+        .is_some_and(|host| {
+            host.eq_ignore_ascii_case(&loopback) || host.eq_ignore_ascii_case(&localhost)
+        });
     if !host_ok {
         return error(
             StatusCode::FORBIDDEN,
@@ -109,20 +110,31 @@ async fn count_tokens() -> Response {
     )
 }
 
+fn lookup(state: &ServerState, key: &str) -> Option<Arc<BridgeRoute>> {
+    state.routes.read().get(key).cloned()
+}
+
 fn authorize(state: &ServerState, headers: &HeaderMap) -> Option<Arc<BridgeRoute>> {
+    // The scheme is case-insensitive (RFC 9110) and a valid `x-api-key` must
+    // still work when an unrelated Authorization header is present.
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+        .and_then(|value| {
+            let (scheme, rest) = value.split_once(' ')?;
+            scheme
+                .eq_ignore_ascii_case("bearer")
+                .then_some(rest.trim())
+                .filter(|key| !key.is_empty())
+        });
     let api_key = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let key = bearer.or(api_key)?;
-    state.routes.read().get(key).cloned()
+    bearer
+        .and_then(|key| lookup(state, key))
+        .or_else(|| api_key.and_then(|key| lookup(state, key)))
 }
 
 async fn messages(
@@ -215,7 +227,7 @@ async fn messages(
     };
 
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        state.tokens.invalidate(&route.provider_id);
+        state.tokens.invalidate(&route.provider_id, &token);
         match state.tokens.token_for(&route, &state.http).await {
             Ok(token) => {
                 upstream_headers =
@@ -276,7 +288,7 @@ async fn messages(
         {
             continue;
         }
-        out_headers.insert(name.clone(), value.clone());
+        out_headers.append(name.clone(), value.clone());
     }
 
     if status.is_success() && streamed && !encoded {
@@ -322,11 +334,12 @@ fn build_upstream_headers(
     for (name, value) in client.iter() {
         let lower = name.as_str().to_ascii_lowercase();
         if forward::is_hop_by_hop(&lower)
+            || lower.starts_with("x-gitlab-")
             || matches!(lower.as_str(), "host" | "content-length" | "accept-encoding" | "authorization" | "x-api-key")
         {
             continue;
         }
-        headers.insert(name.clone(), value.clone());
+        headers.append(name.clone(), value.clone());
     }
     if let Ok(value) = HeaderValue::from_str(&format!("Bearer {}", token.expose())) {
         headers.insert(header::AUTHORIZATION, value);
@@ -339,7 +352,7 @@ fn build_upstream_headers(
     if let Ok(value) = HeaderValue::from_str("identity") {
         headers.insert(header::ACCEPT_ENCODING, value);
     }
-    if let Ok(value) = HeaderValue::from_str(USER_AGENT) {
+    if let Ok(value) = HeaderValue::from_str(super::USER_AGENT) {
         headers.insert(header::USER_AGENT, value);
     }
     if !headers.contains_key(header::CONTENT_TYPE) {

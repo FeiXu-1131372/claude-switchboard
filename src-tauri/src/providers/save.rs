@@ -21,6 +21,13 @@ pub fn prepare_for_save(
 
     if incoming.bridge_json.kind.is_none() {
         incoming.bridge_json = BridgeJson::default();
+        // Converting away from a bridge must not keep the routing key as the
+        // new endpoint's API key, even if a caller echoes it back.
+        let was_bridge = existing.map(|p| p.is_bridge()).unwrap_or(false);
+        let old_key = existing.and_then(|p| p.auth_token.clone());
+        if was_bridge && incoming.auth_token.is_some() && incoming.auth_token == old_key {
+            incoming.auth_token = None;
+        }
         return Ok(incoming);
     }
 
@@ -164,6 +171,16 @@ mod tests {
         let mut incoming = bridge("p1");
         incoming.bridge_json.gateway_url = Some("http://127.0.0.1:9".into());
         assert!(prepare_for_save(incoming, None).is_err());
+    }
+
+    #[test]
+    fn converting_a_bridge_back_drops_a_copied_routing_key() {
+        let mut existing = bridge("p1");
+        existing.auth_token = Some("sb-gl-deadbeef".into());
+        let mut incoming = plain("p1");
+        incoming.auth_token = Some("sb-gl-deadbeef".into());
+        let saved = prepare_for_save(incoming, Some(&existing)).unwrap();
+        assert_eq!(saved.auth_token, None);
     }
 
     #[test]

@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const GATEWAY_URL: &str = "https://cloud.gitlab.com/ai/v1/proxy/anthropic";
+pub const USER_AGENT: &str = "claude-switchboard-gitlab-bridge/1.0";
 const LAST_PORT_KEY: &str = "gitlab_bridge_last_port";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -57,6 +58,9 @@ struct Handle {
 pub struct GitlabBridge {
     http: reqwest::Client,
     handle: tokio::sync::RwLock<Option<Handle>>,
+    /// Serializes start/stop without blocking status or route refreshes for
+    /// the 10 s bind-retry window.
+    start_lock: tokio::sync::Mutex<()>,
     error: RwLock<Option<String>>,
     running_hint: AtomicBool,
     has_providers: AtomicBool,
@@ -68,6 +72,7 @@ impl GitlabBridge {
         Self {
             http,
             handle: tokio::sync::RwLock::new(None),
+            start_lock: tokio::sync::Mutex::new(()),
             error: RwLock::new(None),
             running_hint: AtomicBool::new(false),
             has_providers: AtomicBool::new(false),
@@ -122,16 +127,21 @@ impl GitlabBridge {
                 port: handle.port,
             });
         }
-        let port = self.start(db).await?;
-        Ok(BridgeEndpoint {
-            base_url: format!("http://127.0.0.1:{port}"),
-            port,
-        })
+        match self.start(db).await {
+            Ok(port) => Ok(BridgeEndpoint {
+                base_url: format!("http://127.0.0.1:{port}"),
+                port,
+            }),
+            Err(error) => {
+                self.record_error(format!("{error:#}"));
+                Err(error)
+            }
+        }
     }
 
     pub async fn start(&self, db: Arc<Db>) -> Result<u16> {
-        let mut slot = self.handle.write().await;
-        if let Some(handle) = slot.as_ref() {
+        let _start = self.start_lock.lock().await;
+        if let Some(handle) = self.handle.read().await.as_ref() {
             return Ok(handle.port);
         }
 
@@ -173,7 +183,7 @@ impl GitlabBridge {
         });
 
         write_last_port(&db, port)?;
-        *slot = Some(Handle { port, shutdown, routes, tokens, active });
+        *self.handle.write().await = Some(Handle { port, shutdown, routes, tokens, active });
         *self.error.write() = None;
         self.running_hint.store(true, Ordering::Relaxed);
 
@@ -185,6 +195,7 @@ impl GitlabBridge {
     }
 
     pub async fn stop(&self) {
+        let _start = self.start_lock.lock().await;
         let taken = {
             let mut slot = self.handle.write().await;
             slot.take()
@@ -202,6 +213,15 @@ impl GitlabBridge {
     pub async fn refresh_routes(&self, db: &Db) -> Result<()> {
         let routes = load_routes(db)?;
         self.has_providers.store(!routes.is_empty(), Ordering::Relaxed);
+        if routes.is_empty() {
+            // The last GitLab Duo provider is gone; do not leave a listener
+            // running with no keys.
+            let running = self.handle.read().await.is_some();
+            if running {
+                self.stop().await;
+            }
+            return Ok(());
+        }
         let handle = self.handle.read().await;
         if let Some(handle) = handle.as_ref() {
             *handle.routes.write() = routes;
@@ -292,6 +312,7 @@ pub fn build_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(300))
+        .user_agent(USER_AGENT)
         .no_gzip()
         .no_brotli()
         .no_deflate()

@@ -10,6 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,6 +45,10 @@ struct Entry {
 pub struct TokenCache {
     entries: Mutex<HashMap<String, Entry>>,
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Bumped whenever the provider set changes. A mint that started under an
+    /// older generation must not repopulate the cache: its PAT or URL may be
+    /// the one the user just replaced.
+    generation: AtomicU64,
 }
 
 #[derive(Deserialize)]
@@ -83,36 +88,54 @@ impl TokenCache {
             return Err(anyhow!(message));
         }
 
+        let generation = self.generation.load(Ordering::SeqCst);
         match mint(route, http).await {
             Ok(token) => {
                 let token = Arc::new(token);
-                let mut entries = self.entries.lock();
-                entries.insert(
-                    route.provider_id.clone(),
-                    Entry { token: Some(token.clone()), failure: None },
-                );
+                if self.generation.load(Ordering::SeqCst) == generation {
+                    let mut entries = self.entries.lock();
+                    entries.insert(
+                        route.provider_id.clone(),
+                        Entry { token: Some(token.clone()), failure: None },
+                    );
+                }
                 Ok(token)
             }
             Err(error) => {
                 let message = format!("{error:#}");
-                let mut entries = self.entries.lock();
-                entries.insert(
-                    route.provider_id.clone(),
-                    Entry {
-                        token: None,
-                        failure: Some((message.clone(), now() + FAILURE_TTL_SECS)),
-                    },
-                );
+                if self.generation.load(Ordering::SeqCst) == generation {
+                    let mut entries = self.entries.lock();
+                    entries.insert(
+                        route.provider_id.clone(),
+                        Entry {
+                            token: None,
+                            failure: Some((message.clone(), now() + FAILURE_TTL_SECS)),
+                        },
+                    );
+                }
                 Err(anyhow!(message))
             }
         }
     }
 
-    pub fn invalidate(&self, provider_id: &str) {
-        self.entries.lock().remove(provider_id);
+    /// Drop the cached token for a provider after a 401. `failed` is the token
+    /// that received the 401: if another request already refreshed the entry,
+    /// leave the newer token alone.
+    pub fn invalidate(&self, provider_id: &str, failed: &Arc<CachedToken>) {
+        let mut entries = self.entries.lock();
+        let Some(entry) = entries.get(provider_id) else {
+            return;
+        };
+        let Some(cached) = entry.token.as_ref() else {
+            return;
+        };
+        if Arc::ptr_eq(cached, failed) {
+            entries.remove(provider_id);
+        }
     }
 
     pub fn clear(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.entries.lock().clear();
     }
 
@@ -155,7 +178,13 @@ async fn mint(route: &BridgeRoute, http: &reqwest::Client) -> Result<CachedToken
         .post(url)
         .header("PRIVATE-TOKEN", pat.expose())
         .header("Content-Type", "application/json")
-        .json(&serde_json::json!({}))
+        .header("User-Agent", super::USER_AGENT)
+        .json(&serde_json::json!({
+            "feature_flags": {
+                "duo_agent_platform_agentic_chat": true,
+                "duo_agent_platform": true,
+            }
+        }))
         .timeout(std::time::Duration::from_secs(MINT_TIMEOUT_SECS))
         .send()
         .await
@@ -238,6 +267,50 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("ai_features"));
+    }
+
+    #[tokio::test]
+    async fn clearing_the_cache_forces_the_next_request_to_mint_again() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v4/ai/third_party_agents/direct_access")
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"token":"oidc","expires_at":9999999999}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let cache = TokenCache::default();
+        let http = reqwest::Client::new();
+        cache.token_for(&route(server.url()), &http).await.unwrap();
+        cache.clear();
+        cache.token_for(&route(server.url()), &http).await.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn invalidating_a_stale_token_leaves_a_newer_one_cached() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v4/ai/third_party_agents/direct_access")
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"token":"oidc","expires_at":9999999999}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let cache = TokenCache::default();
+        let http = reqwest::Client::new();
+        let cached = cache.token_for(&route(server.url()), &http).await.unwrap();
+        let other = Arc::new(CachedToken {
+            token: Secret::new("other"),
+            headers: BTreeMap::new(),
+            expires_at: 9999999999,
+        });
+        cache.invalidate("p1", &other);
+        let again = cache.token_for(&route(server.url()), &http).await.unwrap();
+        assert!(Arc::ptr_eq(&cached, &again));
+        mock.assert_async().await;
     }
 
     #[tokio::test]

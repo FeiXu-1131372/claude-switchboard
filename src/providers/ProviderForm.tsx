@@ -59,6 +59,10 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
   const [defaultModel, setDefaultModel] = useState('');
   const [pat, setPat] = useState('');
   const [clearPat, setClearPat] = useState(false);
+  /// True once the user edits the model checklist. Without it, unticking the
+  /// last model would immediately re-seed the default set and defeat the
+  /// "at least one" validation.
+  const [modelsTouched, setModelsTouched] = useState(false);
 
   useEffect(() => {
     void Promise.all([ipc.listProviderPresets(), ipc.listGitlabModels()]).then(
@@ -77,7 +81,9 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
       setExisting(p);
       setName(p.name);
       setBaseUrl(p.base_url ?? '');
-      setToken(p.auth_token ?? '');
+      // A bridge row's auth_token is the local routing key, not a credential;
+      // loading it here would leak it into a third-party preset on a switch.
+      setToken(p.bridge_json.kind ? '' : (p.auth_token ?? ''));
       setModel(p.env['ANTHROPIC_MODEL'] ?? '');
       setQuickModel(p.env['ANTHROPIC_SMALL_FAST_MODEL'] ?? '');
       setExtraArgs(p.extra_args.join(' '));
@@ -93,7 +99,11 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
   function applyPreset(id: string) {
     setPresetId(id);
     const p = presets.find((x) => x.id === id);
-    if (!p) return;
+    if (!p) {
+      // Custom is how a bridge row is converted back to a plain provider.
+      setBridgeKind(null);
+      return;
+    }
     setName(p.name);
     setBaseUrl(p.base_url);
     setEnv(p.env as Record<string, string>);
@@ -105,6 +115,7 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
       setGitlabUrl(DEFAULT_GITLAB_URL);
       setVisibleModels(defaults);
       setDefaultModel(recommendedDefault(catalogue, defaults));
+      setModelsTouched(false);
       setPat('');
       setClearPat(false);
     }
@@ -113,9 +124,11 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
   // A stored row from before the model picker existed, or a preset chosen
   // before the catalogue finished loading, starts on the default set.
   useEffect(() => {
-    if (!bridgeKind || catalogue.length === 0 || visibleModels.length > 0) return;
+    if (!bridgeKind || catalogue.length === 0 || visibleModels.length > 0 || modelsTouched) {
+      return;
+    }
     setVisibleModels(catalogue.filter((m) => m.default_visible).map((m) => m.id));
-  }, [bridgeKind, catalogue, visibleModels.length]);
+  }, [bridgeKind, catalogue, visibleModels.length, modelsTouched]);
 
   // Unticking the selected default must move it to a model that is still
   // enabled; the backend repeats this rule, so the form cannot save past it.
@@ -148,6 +161,7 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
   }
 
   function toggleModel(id: string) {
+    setModelsTouched(true);
     setVisibleModels((cur) =>
       cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
     );
