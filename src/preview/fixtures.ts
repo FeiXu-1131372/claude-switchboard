@@ -727,7 +727,19 @@ const SETTINGS: Settings = {
 };
 
 const PROVIDERS: Provider[] = [
-  { id: 'official', name: 'Anthropic', kind: 'official', base_url: null, auth_token: null, env: {}, extra_args: [], preset_id: null, sort_index: 0 },
+  {
+    id: 'official',
+    name: 'Anthropic',
+    kind: 'official',
+    base_url: null,
+    auth_token: null,
+    env: {},
+    extra_args: [],
+    preset_id: null,
+    sort_index: 0,
+    bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+    has_pat: false,
+  },
   {
     id: 'relay-example',
     name: 'Example relay',
@@ -738,6 +750,8 @@ const PROVIDERS: Provider[] = [
     extra_args: [],
     preset_id: null,
     sort_index: 1,
+    bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+    has_pat: false,
   },
 ];
 

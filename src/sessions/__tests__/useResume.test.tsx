@@ -22,6 +22,8 @@ const glmProvider = {
   extra_args: [],
   preset_id: 'glm',
   sort_index: 1,
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+  has_pat: false,
 };
 
 const session = {

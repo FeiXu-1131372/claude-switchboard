@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use fs2::FileExt;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -77,6 +77,9 @@ impl Db {
 
         // Existing file: open once and probe integrity — avoid opening twice.
         if let Ok(conn) = Connection::open(db_path) {
+            // Do not depend on rusqlite's default: a `--tick` process can be
+            // migrating while the GUI opens the same file.
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
             let health: rusqlite::Result<String> =
                 conn.query_row("PRAGMA integrity_check", [], |r| r.get(0));
             if matches!(health, Ok(ref s) if s == "ok") {
@@ -108,13 +111,14 @@ impl Db {
     }
 
     /// Create a brand-new SQLite database with the current schema and stamp
-    /// schema_version=11 so that migrate() skips steps meant for older upgrades.
+    /// schema_version=12 so that migrate() skips steps meant for older upgrades.
     fn create_fresh_db(db_path: &Path) -> Result<Connection> {
         let conn = Connection::open(db_path).context("open sqlite")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(include_str!("schema.sql")).context("apply schema")?;
         conn.execute(
             "INSERT OR REPLACE INTO schema_version (version) VALUES (?1)",
-            [11_i64],
+            [12_i64],
         )
         .context("stamp schema version")?;
         Ok(conn)
@@ -192,9 +196,14 @@ impl Db {
                 .context("apply migration 0011")?;
         }
 
+        if current < 12 {
+            tracing::info!("migrating v11 -> v12 (bridge_json + provider_secrets)");
+            apply_migration_0012(conn).context("apply migration 0012")?;
+        }
+
         conn.execute(
             "INSERT OR REPLACE INTO schema_version (version) VALUES (?1)",
-            [11_i64],
+            [12_i64],
         )?;
         Ok(())
     }
@@ -202,6 +211,45 @@ impl Db {
     pub fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// v12 adds the bridge column and the PAT table. Split out so a test can
+/// drive it against a hand-built v11 file without replaying every earlier
+/// migration.
+fn apply_migration_0012(conn: &mut Connection) -> Result<()> {
+    // BEGIN IMMEDIATE closes the probe-then-ALTER race between the GUI and a
+    // `--tick` process: the second migrator waits for the first, then sees the
+    // column in its own probe.
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .context("begin migration 0012")?;
+    let has_bridge_json: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('providers') WHERE name = 'bridge_json'",
+            [],
+            |row| row.get(0),
+        )
+        .context("probe providers.bridge_json")?;
+    if has_bridge_json == 0 {
+        if let Err(err) =
+            tx.execute("ALTER TABLE providers ADD COLUMN bridge_json TEXT NOT NULL DEFAULT '{}'", [])
+        {
+            // The probe can be stale after a crash that ran the ALTER but did
+            // not commit the stamp. The column existing is the desired state.
+            if !err.to_string().contains("duplicate column name") {
+                return Err(err).context("apply migration 0012 (bridge_json)");
+            }
+        }
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS provider_secrets (
+             provider_id TEXT PRIMARY KEY,
+             pat         TEXT NOT NULL
+         );",
+    )
+    .context("apply migration 0012 (provider_secrets)")?;
+    tx.commit().context("commit migration 0012")?;
+    Ok(())
 }
 
 pub mod queries;
@@ -653,14 +701,129 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_is_stamped_at_version_11() {
+    fn fresh_database_is_stamped_at_version_12() {
         let dir = tempdir().unwrap();
         let db = Db::open(dir.path()).unwrap();
         let version: i64 = db
             .conn()
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11, "create_fresh_db and migrate() must both stamp 11");
+        assert_eq!(version, 12, "create_fresh_db and migrate() must both stamp 12");
+    }
+
+    fn v11_providers_db(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+             CREATE TABLE providers (
+                 id         TEXT PRIMARY KEY,
+                 name       TEXT NOT NULL,
+                 kind       TEXT NOT NULL DEFAULT 'third_party',
+                 base_url   TEXT,
+                 auth_token TEXT,
+                 env_json   TEXT NOT NULL DEFAULT '{}',
+                 extra_args TEXT NOT NULL DEFAULT '[]',
+                 preset_id  TEXT,
+                 sort_index INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO schema_version (version) VALUES (11);",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn migration_0012_adds_bridge_json_and_provider_secrets_to_v11() {
+        let dir = tempdir().unwrap();
+        // `open_for_tick` opens `data.db`, so the fixture must live there.
+        let db_path = dir.path().join("data.db");
+        v11_providers_db(&db_path);
+
+        // The real entry point: migrate() must apply 0012 to a v11 file.
+        {
+            let db = Db::open_for_tick(dir.path()).expect("upgrade v11");
+            let conn = db.conn();
+            let column: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('providers') WHERE name = 'bridge_json'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(column, 1, "migration 0012 must add providers.bridge_json");
+            conn.execute("INSERT INTO providers (id, name) VALUES ('p', 'P')", [])
+                .unwrap();
+            let default: String = conn
+                .query_row("SELECT bridge_json FROM providers WHERE id = 'p'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(default, "{}");
+            let table: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='provider_secrets'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(table, 1, "migration 0012 must create provider_secrets");
+            let version: i64 = conn
+                .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 12);
+        }
+
+        // Re-opening an already-upgraded file is a no-op.
+        Db::open_for_tick(dir.path()).expect("second open is idempotent");
+    }
+
+    #[test]
+    fn apply_migration_0012_is_idempotent_on_its_own() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("data.db");
+        v11_providers_db(&db_path);
+        let mut conn = Connection::open(&db_path).unwrap();
+        apply_migration_0012(&mut conn).expect("first apply");
+        apply_migration_0012(&mut conn).expect("second apply is a no-op");
+    }
+
+    /// The GUI and `--tick` can both open a v11 file at the same moment. With
+    /// BEGIN IMMEDIATE one waits, then its probe sees the column; without it
+    /// the second ALTER failed and killed the process.
+    #[test]
+    fn migration_0012_is_safe_when_two_openers_race() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v11-race.db");
+        v11_providers_db(&db_path);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let path = db_path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut conn = Connection::open(path).unwrap();
+                    conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                    barrier.wait();
+                    apply_migration_0012(&mut conn)
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .expect("migration thread must not panic")
+                .expect("both openers must migrate cleanly");
+        }
+
+        let conn = Connection::open(&db_path).unwrap();
+        let column: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('providers') WHERE name = 'bridge_json'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(column, 1);
     }
 
     #[test]

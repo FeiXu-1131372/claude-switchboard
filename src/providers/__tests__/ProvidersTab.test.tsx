@@ -31,6 +31,8 @@ const official = {
   extra_args: [],
   preset_id: null,
   sort_index: 0,
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+  has_pat: false,
 };
 const glm = {
   id: 'p1',
@@ -42,6 +44,8 @@ const glm = {
   extra_args: [],
   preset_id: 'glm',
   sort_index: 1,
+  bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+  has_pat: false,
 };
 
 describe('ProvidersTab', () => {

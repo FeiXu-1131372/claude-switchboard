@@ -1,4 +1,4 @@
-use crate::providers::model::{Provider, ProviderKind};
+use crate::providers::model::{BridgeJson, Provider, ProviderKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -155,6 +155,8 @@ impl Preset {
             extra_args: Vec::new(),
             preset_id: Some(self.id.to_string()),
             sort_index,
+            bridge_json: BridgeJson::default(),
+            has_pat: false,
         }
     }
 }

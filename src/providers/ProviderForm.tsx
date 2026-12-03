@@ -124,6 +124,8 @@ export function ProviderForm({ providerId, providerKind = null, onClose, onSaved
         extra_args: extraArgs.trim() ? extraArgs.trim().split(/\s+/) : [],
         preset_id: presetId || null,
         sort_index: existing?.sort_index ?? Date.now() % 100000,
+        bridge_json: existing?.bridge_json ?? { kind: null, gitlab_url: null, gateway_url: null },
+        has_pat: existing?.has_pat ?? false,
       };
       await ipc.upsertProvider(provider);
       await onSaved();

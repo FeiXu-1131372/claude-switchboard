@@ -456,6 +456,8 @@ mod tests {
             extra_args: vec!["--dangerously-skip-permissions".to_string()],
             preset_id: Some("glm".into()),
             sort_index: 1,
+            bridge_json: crate::providers::model::BridgeJson::default(),
+            has_pat: false,
         }
     }
 

@@ -1560,6 +1560,7 @@ mod tests {
 use crate::providers::launcher::{self, LaunchSpec, LaunchSurface, Terminal};
 use crate::providers::model::Provider;
 use crate::providers::presets::{self, PresetInfo};
+use crate::providers::save::prepare_for_save;
 use crate::providers::{default_env, DefaultProviderState};
 use std::path::PathBuf;
 
@@ -1588,9 +1589,46 @@ pub async fn list_providers(state: State<'_, Arc<AppState>>) -> Result<Vec<Provi
 #[specta::specta]
 pub async fn upsert_provider(
     provider: Provider,
+    // `None` keeps the stored GitLab PAT, `Some("")` clears it, and a value
+    // replaces it. Tauri maps an omitted argument to `None`.
+    pat: Option<String>,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    state.db.upsert_provider(&provider).map_err(|e| e.to_string())
+) -> Result<Provider, String> {
+    let existing = state
+        .db
+        .get_provider(&provider.id)
+        .map_err(|e| e.to_string())?;
+    let saved = prepare_for_save(provider, existing.as_ref())?;
+
+    if saved.is_bridge() {
+        if let Some(default) = state.db.get_default_provider().map_err(|e| e.to_string())? {
+            if default.provider_id == saved.id {
+                return Err("This provider is the global default. Turn the default off before making it a GitLab Duo provider.".to_string());
+            }
+        }
+        let keeps_pat = match pat.as_deref() {
+            Some("") => false,
+            Some(_) => true,
+            None => state
+                .db
+                .get_provider_pat(&saved.id)
+                .map_err(|e| e.to_string())?
+                .is_some(),
+        };
+        if !keeps_pat {
+            return Err("Add a GitLab personal access token to use this provider.".to_string());
+        }
+    }
+
+    state
+        .db
+        .upsert_provider(&saved, pat.as_deref())
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .get_provider(&saved.id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "provider disappeared after saving".to_string())
 }
 
 #[command]
@@ -1721,6 +1759,12 @@ pub async fn set_default_provider(
         .get_provider(&provider_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no provider with id {provider_id}"))?;
+    if provider.is_bridge() {
+        return Err(
+            "GitLab Duo providers cannot be the default for every Claude Code session."
+                .to_string(),
+        );
+    }
     let path = claude_settings_path()?;
     let prev = state.db.get_default_provider().map_err(|e| e.to_string())?;
 

@@ -11,6 +11,7 @@ pub mod default_env;
 pub mod launcher;
 pub mod model;
 pub mod presets;
+pub mod save;
 pub mod store;
 
 pub use model::{Provider, ProviderKind};

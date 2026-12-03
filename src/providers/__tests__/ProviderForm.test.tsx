@@ -223,6 +223,8 @@ describe('ProviderForm', () => {
       extra_args: [],
       preset_id: null,
       sort_index: 0,
+      bridge_json: { kind: null, gitlab_url: null, gateway_url: null },
+      has_pat: false,
     };
 
     // Its endpoint, credentials and model all come from the active account —
