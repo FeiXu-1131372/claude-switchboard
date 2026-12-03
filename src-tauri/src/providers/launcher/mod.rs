@@ -131,8 +131,11 @@ const CANDIDATES: &[Terminal] = &[
     Terminal::WezTerm,
 ];
 
+/// Windows Terminal first when it is installed: conhost renders Claude Code's
+/// Unicode glyphs as `?`, while Windows Terminal uses the user's font and
+/// Unicode fallback. PowerShell stays as the always-present fallback.
 #[cfg(not(target_os = "macos"))]
-const CANDIDATES: &[Terminal] = &[Terminal::PowerShell, Terminal::WindowsTerminal];
+const CANDIDATES: &[Terminal] = &[Terminal::WindowsTerminal, Terminal::PowerShell];
 
 /// Every place a given terminal's bundle can legitimately live, in probe
 /// order.
@@ -571,6 +574,15 @@ mod tests {
             env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
             Some("sb-gl-test")
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn windows_terminal_is_preferred_over_conhost() {
+        // conhost renders the CLI's Unicode glyphs as '?', so when both are
+        // installed the UI must default to Windows Terminal.
+        assert_eq!(CANDIDATES.first(), Some(&Terminal::WindowsTerminal));
+        assert_eq!(CANDIDATES.last(), Some(&Terminal::PowerShell));
     }
 
     #[test]
