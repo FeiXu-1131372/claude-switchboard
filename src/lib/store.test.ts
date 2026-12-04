@@ -26,6 +26,7 @@ vi.mock('./ipc', () => ({
     getSettings: vi.fn().mockResolvedValue(null),
     hasClaudeCodeCreds: vi.fn().mockResolvedValue(false),
     listAccounts: vi.fn().mockResolvedValue([]),
+    resizeWindow: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -110,5 +111,40 @@ describe('useAppStore — event-listener lifecycle', () => {
     for (const unlisten of secondUnlisteners) {
       expect(unlisten).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe('useAppStore — navigation view', () => {
+  beforeEach(() => {
+    listenMock.mockReset();
+    listenMock.mockImplementation(() => Promise.resolve(vi.fn()));
+    useAppStore.getState().cleanup();
+    useAppStore.setState({ view: 'usage', viewMode: 'compact' });
+  });
+
+  it('starts on the usage view and setView changes it', () => {
+    expect(useAppStore.getState().view).toBe('usage');
+    useAppStore.getState().setView('accounts');
+    expect(useAppStore.getState().view).toBe('accounts');
+  });
+
+  it('toggleViewMode keeps the current view', () => {
+    useAppStore.getState().setView('accounts');
+    useAppStore.getState().toggleViewMode();
+    expect(useAppStore.getState().viewMode).toBe('expanded');
+    expect(useAppStore.getState().view).toBe('accounts');
+    useAppStore.getState().toggleViewMode();
+    expect(useAppStore.getState().viewMode).toBe('compact');
+    expect(useAppStore.getState().view).toBe('accounts');
+  });
+
+  it('popover_hidden resets the view to usage', async () => {
+    await useAppStore.getState().init();
+    const hiddenCall = listenMock.mock.calls.find((c) => c[0] === 'popover_hidden');
+    expect(hiddenCall).toBeDefined();
+    useAppStore.setState({ view: 'settings', viewMode: 'expanded' });
+    (hiddenCall![1] as (e: { payload: unknown }) => void)({ payload: null });
+    expect(useAppStore.getState().view).toBe('usage');
+    expect(useAppStore.getState().viewMode).toBe('compact');
   });
 });

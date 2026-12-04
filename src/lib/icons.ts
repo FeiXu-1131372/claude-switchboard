@@ -51,6 +51,7 @@ export {
 
 /* Semantic aliases — use these for clarity at call sites */
 
+export { Users as IconAccounts } from 'lucide-react';
 export { Activity as IconPolling } from 'lucide-react';
 export { AlertTriangle as IconDanger } from 'lucide-react';
 export { ArrowRight as IconOpen } from 'lucide-react';

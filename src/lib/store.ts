@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { ipc } from './ipc';
 import { subscribe, type AppEvent } from './events';
+import type { AppView } from './nav';
 import type { AccountListEntry, CachedUsage, Settings, SwapReport } from './generated/bindings';
 
 let _unlisteners: UnlistenFn[] = [];
@@ -24,6 +25,8 @@ interface AppStore {
   dbReset: boolean;
   sessionDataVersion: number;
   viewMode: 'compact' | 'expanded';
+  /** Which screen the shared control bar has open; independent of window size. */
+  view: AppView;
   /** Bumped on every popover_shown so views can re-assert size/state. */
   shownTick: number;
   pendingSwapReport: SwapReport | null;
@@ -39,6 +42,7 @@ interface AppStore {
     kind: 'requiresSetup' | 'stale' | 'dbReset' | 'unmanagedActive',
   ) => void;
   toggleViewMode: () => void;
+  setView: (v: AppView) => void;
   setPendingSwapReport: (report: SwapReport) => void;
   consumeSwapReport: () => void;
   pushModal: (id: string) => void;
@@ -59,6 +63,7 @@ export const useAppStore = create<AppStore>((set, _get) => ({
   dbReset: false,
   sessionDataVersion: 0,
   viewMode: 'compact',
+  view: 'usage',
   shownTick: 0,
   pendingSwapReport: null,
   modalStack: [],
@@ -156,7 +161,7 @@ export const useAppStore = create<AppStore>((set, _get) => ({
           console.error('[watcher_error]', e.payload);
           break;
         case 'popover_hidden':
-          set({ viewMode: 'compact' });
+          set({ viewMode: 'compact', view: 'usage' });
           ipc.resizeWindow('compact').catch(() => {});
           break;
         case 'popover_shown':
@@ -240,6 +245,10 @@ export const useAppStore = create<AppStore>((set, _get) => ({
     const next = _get().viewMode === 'compact' ? 'expanded' : 'compact';
     set({ viewMode: next });
     ipc.resizeWindow(next).catch(() => {});
+  },
+
+  setView(v) {
+    set({ view: v });
   },
 
   setPendingSwapReport(report) {
