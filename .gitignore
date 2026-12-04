@@ -20,3 +20,6 @@ target-check/
 src-tauri/patches/
 debug_*.md
 plans/
+
+# brainstorming mockups (local only)
+.superpowers/
