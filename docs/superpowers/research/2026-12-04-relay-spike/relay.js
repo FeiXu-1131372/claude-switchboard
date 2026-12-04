@@ -2,7 +2,8 @@
 // Optional credential injection, re-read on EVERY request (so a "swap" = rewrite CRED_FILE):
 //   MODE=codex : CRED_FILE is a codex auth.json -> Authorization + chatgpt-account-id
 //   MODE=agy   : CRED_FILE is {"access_token","project_id"} -> Authorization + JSON body "project"
-// Logs method, path, status, and short error snippets. Never logs header values or tokens.
+// Logs method, path, status, and short error snippets. Never logs header values or tokens
+// (LOG_HEADERS=1 adds request header names and the user-agent value only).
 const http = require('http');
 const https = require('https');
 const tls = require('tls');
@@ -14,9 +15,16 @@ const MODE = process.env.MODE || 'pass';
 const CRED_FILE = process.env.CRED_FILE || '';
 const LOG = process.env.LOG;
 const STRIP_REASONING = process.env.STRIP_REASONING === '1';
+const LOG_HEADERS = process.env.LOG_HEADERS === '1';
 
 function log(s) { fs.appendFileSync(LOG, `${new Date().toISOString()} ${s}\n`); }
 function redact(s) { return s.replace(/(ya29\.|eyJ)[A-Za-z0-9._\-]{20,}/g, '<tok>').replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/gi, '<email>'); }
+
+// LOG_HEADERS=1: log request header NAMES (never values) plus the user-agent value, for HTTP and WS upgrades.
+function logHeaderNames(kind, req) {
+  if (!LOG_HEADERS) return;
+  log(`  HEADERS ${kind} ${req.method} ${req.url.split('?')[0]} names=[${Object.keys(req.headers).join(',')}] origin_present=${'origin' in req.headers} UA: ${req.headers['user-agent']}`);
+}
 
 function cred() {
   if (!CRED_FILE || !fs.existsSync(CRED_FILE)) return null;
@@ -58,6 +66,7 @@ const server = http.createServer((req, res) => {
   req.on('data', d => chunks.push(d));
   req.on('end', () => {
     let body = Buffer.concat(chunks).toString('utf8');
+    logHeaderNames('http', req);
     const c = cred();
     if (c && MODE === 'agy' && body && c.project) {
       try { const j = JSON.parse(body); if ('project' in j) { j.project = c.project; body = JSON.stringify(j); } } catch {}
@@ -95,6 +104,7 @@ if (CRED_FILE && process.env.DROP_ON_SWAP === '1') {
   });
 }
 server.on('upgrade', (req, socket, head) => {
+  logHeaderNames('ws-upgrade', req);
   const c = cred();
   const headers = rewriteHeaders(req.headers, c);
   log(`  ws extensions offered: ${req.headers['sec-websocket-extensions'] || 'none'}`);
