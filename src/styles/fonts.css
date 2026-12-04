@@ -1,0 +1,10 @@
+/* JetBrains Mono 2.304 variable font (SIL OFL 1.1, see ../assets/fonts/OFL.txt),
+ * bundled so small numeric data renders the same on every machine instead of
+ * falling through to whatever monospace the OS has. Weight axis 100-800. */
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/JetBrainsMono[wght].woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}

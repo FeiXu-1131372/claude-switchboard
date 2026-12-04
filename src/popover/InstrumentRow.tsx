@@ -2,7 +2,7 @@
  * InstrumentColumn / InstrumentRow — the typographic hero of the popover.
  *
  * The big idea: numbers ARE the design. We render the percentage as a large
- * mono digit with hairline progress underneath, in two formats:
+ * light system-font digit with hairline progress underneath, in two formats:
  *
  *   - InstrumentColumn (for 5h / 7d primary): big 56px digits, full-column
  *     progress hairline, reset countdown underneath.
@@ -83,7 +83,11 @@ export function InstrumentColumn({
         {value == null ? (
           <span
             className="text-[length:var(--text-display)] text-[color:var(--color-text-muted)] leading-[var(--leading-display)]"
-            style={{ fontFamily: 'var(--font-mono)' }}
+            style={{
+              fontFamily: 'var(--font-numeral)',
+              fontWeight: 'var(--weight-light)',
+              fontVariantNumeric: 'tabular-nums',
+            }}
           >
             —
           </span>
@@ -91,9 +95,11 @@ export function InstrumentColumn({
           <>
             <HeroNumber value={Math.round(value)} />
             <span
-              className="font-[var(--weight-medium)] text-[color:var(--color-text-secondary)] mt-[8px]"
+              className="text-[color:var(--color-text-secondary)] mt-[8px]"
               style={{
-                fontFamily: 'var(--font-mono)',
+                fontFamily: 'var(--font-numeral)',
+                fontWeight: 'var(--weight-light)',
+                fontVariantNumeric: 'tabular-nums',
                 fontSize: 'var(--text-hero-unit)',
                 lineHeight: 1,
                 letterSpacing: '-0.02em',
@@ -228,19 +234,20 @@ function Meter({ value, level, small }: { value: number; level: Level; small?: b
   );
 }
 
-/* ─── Hero number with subtle weight on the digit pair ─── */
+/* ─── Hero number: light system-font digits ─── */
 
 function HeroNumber({ value }: { value: number }) {
   // Render so leading zero behavior is sensible: 7 → "7", 11 → "11", 100 → "100".
   return (
     <span
-      className="font-[var(--weight-medium)] tabular-nums text-[color:var(--color-text)] inline-block"
+      className="text-[color:var(--color-text)] inline-block"
       style={{
-        fontFamily: 'var(--font-mono)',
+        fontFamily: 'var(--font-numeral)',
+        fontWeight: 'var(--weight-light)',
+        fontVariantNumeric: 'tabular-nums',
         fontSize: 'var(--text-hero)',
         lineHeight: 'var(--leading-hero)',
         letterSpacing: 'var(--tracking-hero)',
-        fontFeatureSettings: '"tnum", "ss01"',
       }}
     >
       {value}

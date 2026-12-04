@@ -17,7 +17,7 @@ Glassy native widget — feels like it belongs in the OS, not like a standalone 
 
 **Colour themes:** Terracotta is the default of five themes chosen in Settings (Terracotta, Graphite, Tide, Moss, Plum), each in light and dark. A theme sets a faint surface tint and the accent (Graphite is true grey with an ink accent, so its only colour is the limits; Tide is blue, kept clear of the teal that marks non-Anthropic models); the warn and danger colours and the model colours are the same in every theme. Every theme is defined in `src/styles/tokens.css` and must pass `src/styles/contrast.test.ts`.
 
-**Typography:** System UI font (Inter on Windows, SF Pro on macOS via system stack). Monospace accents for all numeric data (JetBrains Mono). Tight tracking, generous line-height for readability.
+**Typography:** System UI font for text and for the large hero numerals (light weight, tabular figures). JetBrains Mono, bundled with the app (OFL), for all small numeric data. Tight tracking, generous line-height.
 
 **Depth:** Translucent backgrounds with blur, not drop shadows. Soft borders at 8-12% opacity. No hard edges, no heavy elevation.
 

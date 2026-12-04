@@ -98,6 +98,9 @@
     system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, 'Cascadia Code',
     'Fira Code', monospace;
+  /* Large hero numerals: light system UI face, never the mono. */
+  --font-numeral: -apple-system, BlinkMacSystemFont, 'SF Pro Display',
+    'Segoe UI', system-ui, sans-serif;
 
   /* Type scale */
   --text-hero: 56px;
@@ -125,10 +128,12 @@
   --tracking-label: 0.04em;
 
   /* Font weights */
+  --font-weight-light: 300;
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
 
+  --weight-light: 300;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;

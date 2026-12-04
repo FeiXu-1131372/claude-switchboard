@@ -72,7 +72,8 @@ Text on each chip uses the paired `--color-model-*-text` token to maintain ≥4.
 ### Font stack
 
 - **Body:** System UI stack (`-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif`)
-- **Monospace:** JetBrains Mono for all numeric data
+- **Hero numerals:** the same system UI face (`--font-numeral`), light weight (`--weight-light`, 300), tabular figures, for the large percentages
+- **Monospace:** JetBrains Mono, bundled with the app (`src/assets/fonts`, SIL OFL), for all small numeric data
 
 ### Scale
 

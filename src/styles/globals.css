@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./fonts.css";
 
 /* Tailwind v4 already supplies a universal margin/padding/box-sizing reset
  * inside its preflight (which lives in @layer base). The previous custom
@@ -18,8 +19,7 @@
   input,
   select,
   textarea {
-    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI',
-      system-ui, sans-serif;
+    font-family: var(--font-sans);
   }
 }
 
